@@ -311,20 +311,35 @@ export function InkCanvas({ session, viewportRef, active }: Props) {
     [getPageDimensions],
   );
 
-  /** [Layer 3] Interaction Overlay 캔버스 준비 (desynchronized: false, 표준 더블 버퍼링) */
+  /** [Layer 3] Interaction Overlay 캔버스 준비 (desynchronized: false, 줌·GPU 텍스처 한도 보정) */
   const prepareInteraction = useCallback(
-    (shouldClear = true) => {
+    (shouldClear = true, targetBounds?: AABB | null) => {
       const canvas = interactionRef.current;
       const dims = getPageDimensions();
       if (!canvas || !dims) return null;
-      const { pageW, pageH, dpr, viewport } = dims;
+      const { pageW, pageH, dpr, z, viewport } = dims;
+      // 고해상도(dpr 3.0) 환경에서도 캔버스 픽셀 높이가 GPU 한도(8192px)를 넘지 않도록 상한 적용
+      const maxLogicalH = Math.max(CHUNK_HEIGHT, Math.floor(8000 / dpr));
+      const vTopPage = viewport.scrollTop / (z > 0 ? z : 1);
 
       let overlayTop = 0;
       let overlayHeight = pageH;
-      if (pageH > CHUNK_HEIGHT * 2) {
-        const vTop = viewport.scrollTop;
-        overlayTop = Math.max(0, Math.floor(vTop / CHUNK_HEIGHT) * CHUNK_HEIGHT);
-        overlayHeight = Math.min(pageH - overlayTop, CHUNK_HEIGHT * 2);
+      if (targetBounds) {
+        const pad = 24;
+        const reqTop = Math.max(0, Math.floor(targetBounds.minY - pad));
+        const reqBottom = Math.min(pageH, Math.ceil(targetBounds.maxY + pad));
+        const reqH = Math.max(120, reqBottom - reqTop);
+        if (reqH <= maxLogicalH) {
+          overlayTop = reqTop;
+          overlayHeight = Math.min(pageH - reqTop, reqH);
+        } else {
+          overlayTop = Math.max(reqTop, Math.min(reqBottom - maxLogicalH, Math.floor(vTopPage)));
+          overlayHeight = Math.min(pageH - overlayTop, maxLogicalH);
+        }
+      } else if (pageH > maxLogicalH) {
+        const winH = Math.min(CHUNK_HEIGHT * 2, maxLogicalH);
+        overlayTop = Math.max(0, Math.min(pageH - winH, Math.floor(vTopPage / CHUNK_HEIGHT) * CHUNK_HEIGHT));
+        overlayHeight = Math.min(pageH - overlayTop, winH);
       }
 
       const w = Math.max(1, Math.round(pageW * dpr));
@@ -360,23 +375,32 @@ export function InkCanvas({ session, viewportRef, active }: Props) {
   }, [prepareInteraction]);
 
 function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
+  const x = bounds.minX - 6;
+  const y = bounds.minY - 6;
+  const w = bounds.maxX - bounds.minX + 12;
+  const h = bounds.maxY - bounds.minY + 12;
   ctx.save();
+  ctx.fillStyle = 'rgba(99, 102, 241, 0.08)';
+  if (typeof ctx.fillRect === 'function') {
+    ctx.fillRect(x, y, w, h);
+  }
   ctx.setLineDash([5, 4]);
-  ctx.strokeStyle = '#6366f1';
-  ctx.lineWidth = 1.2;
-  ctx.strokeRect(
-    bounds.minX - 6,
-    bounds.minY - 6,
-    bounds.maxX - bounds.minX + 12,
-    bounds.maxY - bounds.minY + 12,
-  );
+  ctx.strokeStyle = '#4f46e5';
+  ctx.lineWidth = 1.6;
+  ctx.strokeRect(x, y, w, h);
   ctx.restore();
 }
 
   /** 올가미 선택 객체 실시간 드래그 시 Interaction Overlay 상에 획과 점선 Bounding Box 렌더링 */
   const drawMoveInteraction = useCallback(
     (selectedStrokes: Stroke[], bounds: AABB, offset: Point) => {
-      const r = prepareInteraction(true);
+      const movedBounds: AABB = {
+        minX: bounds.minX + offset.x,
+        minY: bounds.minY + offset.y,
+        maxX: bounds.maxX + offset.x,
+        maxY: bounds.maxY + offset.y,
+      };
+      const r = prepareInteraction(true, movedBounds);
       if (!r) return;
       const { ctx } = r;
       ctx.save();
@@ -393,13 +417,13 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
   /** 올가미 선택 완료 후 Committed Canvas 재렌더 없이 Interaction Overlay 에만 선택 점선 박스를 즉시 표시 */
   const drawSelectionOverlay = useCallback(
     (boundsOverride?: AABB | null) => {
-      const r = prepareInteraction(true);
-      if (!r) return;
       let bounds = boundsOverride;
       if (bounds === undefined) {
         const sel = useSessions.getState().sessions[session.id]?.lassoIds ?? [];
         bounds = sel.length ? session.strokes.boundsOf(sel) : null;
       }
+      const r = prepareInteraction(true, bounds);
+      if (!r) return;
       if (bounds) {
         drawSelectionBoundingBox(r.ctx, bounds);
       }

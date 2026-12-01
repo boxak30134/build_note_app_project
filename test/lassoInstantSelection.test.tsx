@@ -19,6 +19,7 @@ function createMockCtx() {
     quadraticCurveTo: vi.fn(),
     arc: vi.fn(),
     fill: vi.fn(),
+    fillRect: vi.fn(),
     stroke: vi.fn(),
     strokeRect: vi.fn(),
     closePath: vi.fn(),
@@ -201,9 +202,123 @@ describe('대용량 문서/다수 획 환경 올가미 선택 즉시 반영', ()
     expect(useSessions.getState().sessions[noteId].lassoIds).toEqual(['target-1']);
     // Committed Canvas 전체 재렌더(clearRect)가 pointerup 시 0회!
     expect(committedCtx.clearRect).not.toHaveBeenCalled();
-    // Interaction Overlay에 선택 점선 박스가 즉시 그려짐
+    // Interaction Overlay에 선택 반투명 하이라이트 + 점선 박스가 즉시 그려짐
+    expect(interactionCtx.fillRect).toHaveBeenCalled();
     expect(interactionCtx.strokeRect).toHaveBeenCalled();
 
+    viewport.remove();
+  });
+
+  it('3. zoom=1.5, dpr=3.0, 스크롤 상태에서도 GPU 한도(8192px) 이내로 interaction 캔버스를 배치해 선택 효과를 표시하고 선택 해제 시 즉시 지운다', () => {
+    const origDpr = window.devicePixelRatio;
+    Object.defineProperty(window, 'devicePixelRatio', { value: 3, configurable: true });
+
+    const history = new CompositeHistoryManager();
+    const pageRanges = Array.from({ length: 20 }, (_, i) => ({
+      pageNumber: i + 1,
+      minY: i * 1000,
+      maxY: i * 1000 + 950,
+    }));
+    const strokes = new StrokeStore(history, [], pageRanges);
+    strokes.reset(
+      [
+        {
+          id: 'target-p4',
+          tool: 'pencil',
+          color: '#000',
+          size: 2,
+          pageNumber: 4,
+          points: [
+            [120, 3220, 0.5],
+            [180, 3260, 0.5],
+            [220, 3280, 0.5],
+          ],
+        },
+      ],
+      false,
+    );
+
+    const committedCtx = createMockCtx();
+    const wetCtx = createMockCtx();
+    const interactionCtx = createMockCtx();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
+      const tid = this.getAttribute('data-testid') || '';
+      if (tid === 'ink-canvas-interaction') return interactionCtx;
+      if (tid === 'ink-canvas-wet') return wetCtx;
+      return committedCtx;
+    });
+
+    const viewport = document.createElement('div');
+    Object.defineProperty(viewport, 'clientHeight', { value: 900, configurable: true });
+    Object.defineProperty(viewport, 'scrollTop', { value: 4500, configurable: true });
+    Object.defineProperty(viewport, 'scrollLeft', { value: 0, configurable: true });
+    viewport.getBoundingClientRect = () => ({ left: 0, top: 0, right: 840, bottom: 900, width: 840, height: 900, x: 0, y: 0, toJSON: () => {} });
+
+    const pageEl = document.createElement('div');
+    pageEl.className = 'page-canvas-surface';
+    Object.defineProperty(pageEl, 'offsetWidth', { value: 840, configurable: true });
+    Object.defineProperty(pageEl, 'offsetHeight', { value: 20000, configurable: true });
+    pageEl.getBoundingClientRect = () => ({ left: 0, top: -4500, right: 1260, bottom: 25500, width: 1260, height: 20000 * 1.5, x: 0, y: -4500, toJSON: () => {} });
+    viewport.appendChild(pageEl);
+    document.body.appendChild(viewport);
+
+    const noteId = 'note-lasso-zoom3';
+    useSessions.getState().patch(noteId, {
+      id: noteId,
+      loaded: true,
+      readOnly: false,
+      lassoIds: [],
+      moveMode: false,
+      zoom: 1.5,
+      currentPageIndex: 3,
+    });
+
+    const mockSession = {
+      id: noteId,
+      strokes,
+      pageEl,
+      scrollEl: viewport,
+      get ui() {
+        return useSessions.getState().sessions[noteId];
+      },
+      patch: (p: Record<string, unknown>) => useSessions.getState().patch(noteId, p),
+    } as unknown as NoteSession;
+
+    render(<InkCanvas session={mockSession} viewportRef={{ current: viewport }} active={true} />);
+
+    (interactionCtx.fillRect as ReturnType<typeof vi.fn>).mockClear();
+    (interactionCtx.strokeRect as ReturnType<typeof vi.fn>).mockClear();
+    (interactionCtx.clearRect as ReturnType<typeof vi.fn>).mockClear();
+
+    act(() => {
+      // page y=3200..3300 은 top=-4500, zoom=1.5 에서 clientY = -4500 + y*1.5 = 300..450
+      dispatchStylus(pageEl, 'pointerdown', 100 * 1.5, -4500 + 3180 * 1.5);
+      dispatchStylus(pageEl, 'pointermove', 260 * 1.5, -4500 + 3180 * 1.5);
+      dispatchStylus(pageEl, 'pointermove', 260 * 1.5, -4500 + 3320 * 1.5);
+      dispatchStylus(pageEl, 'pointermove', 100 * 1.5, -4500 + 3320 * 1.5);
+      dispatchStylus(pageEl, 'pointerup', 100 * 1.5, -4500 + 3180 * 1.5);
+    });
+
+    expect(useSessions.getState().sessions[noteId].lassoIds).toEqual(['target-p4']);
+    const interactionCanvas = document.querySelector<HTMLCanvasElement>('[data-testid="ink-canvas-interaction"]')!;
+    expect(interactionCanvas.height).toBeLessThanOrEqual(8192);
+    const topPx = parseFloat(interactionCanvas.style.top || '0');
+    const heightPx = parseFloat(interactionCanvas.style.height || '0');
+    expect(topPx).toBeLessThanOrEqual(3220);
+    expect(topPx + heightPx).toBeGreaterThanOrEqual(3280);
+    expect(interactionCtx.fillRect).toHaveBeenCalled();
+    expect(interactionCtx.strokeRect).toHaveBeenCalled();
+
+    // 선택 해제 시 interaction 캔버스 초기화
+    (interactionCtx.strokeRect as ReturnType<typeof vi.fn>).mockClear();
+    (interactionCtx.clearRect as ReturnType<typeof vi.fn>).mockClear();
+    act(() => {
+      useSessions.getState().patch(noteId, { lassoIds: [], moveMode: false });
+    });
+    expect(interactionCtx.clearRect).toHaveBeenCalled();
+    expect(interactionCtx.strokeRect).not.toHaveBeenCalled();
+
+    Object.defineProperty(window, 'devicePixelRatio', { value: origDpr, configurable: true });
     viewport.remove();
   });
 });
