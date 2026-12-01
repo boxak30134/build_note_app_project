@@ -30,15 +30,71 @@ export function pointInPolygon(p: Point, polygon: Point[]): boolean {
   return inside;
 }
 
+/** 다각형 꼭짓점의 축 정렬 바운딩 박스(AABB)를 계산한다. */
+export function polygonBounds(polygon: ReadonlyArray<Point>): AABB {
+  if (polygon.length === 0) return { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < polygon.length; i++) {
+    const p = polygon[i];
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+  return { minX, minY, maxX, maxY };
+}
+
+/** 연속된 점 거리가 minDistPx 미만인 중복 꼭짓점을 간소화해 pointInPolygon 비용을 줄인다. */
+export function simplifyPolygon(polygon: ReadonlyArray<Point>, minDistPx = 3): Point[] {
+  if (polygon.length <= 4) return polygon.slice();
+  const minDistSq = minDistPx * minDistPx;
+  const out: Point[] = [polygon[0]];
+  let last = polygon[0];
+  for (let i = 1; i < polygon.length - 1; i++) {
+    const p = polygon[i];
+    const dx = p.x - last.x;
+    const dy = p.y - last.y;
+    if (dx * dx + dy * dy >= minDistSq) {
+      out.push(p);
+      last = p;
+    }
+  }
+  out.push(polygon[polygon.length - 1]);
+  return out.length >= 3 ? out : polygon.slice();
+}
+
 /**
  * 스트로크가 올가미 다각형에 포함되는지 판정.
- * 결정: 점의 threshold(기본 60%) 이상이 내부에 있으면 선택 — 손떨림으로 끝점이 살짝 벗어나도 선택되도록.
- * 또한 직선 보정 등으로 점 개수가 적은 스트로크(예: 2점 직선)는 선분 중간 샘플링을 함께 검사한다.
+ * - 올가미 AABB와 스트로크 AABB가 겹치지 않으면 O(1) 공간 컬링으로 즉시 false를 반환한다.
+ * - 점의 threshold(기본 60%) 이상이 내부에 있으면 선택 — 손떨림으로 끝점이 살짝 벗어나도 선택되도록.
+ * - 직선 보정 등으로 점 개수가 적은 스트로크(예: 2점 직선)는 선분 중간 샘플링을 함께 검사한다.
  */
-export function strokeInPolygon(points: StrokePoint[], polygon: Point[], threshold = 0.6): boolean {
+export function strokeInPolygon(
+  points: StrokePoint[],
+  polygon: Point[],
+  threshold = 0.6,
+  precomputedPolyBounds?: AABB,
+  precomputedStrokeBounds?: AABB,
+): boolean {
   if (points.length === 0 || polygon.length < 3) return false;
+  const pBox = precomputedPolyBounds ?? polygonBounds(polygon);
+  const sBox = precomputedStrokeBounds ?? boundsOfPoints(points);
+  if (
+    sBox.maxX < pBox.minX ||
+    sBox.minX > pBox.maxX ||
+    sBox.maxY < pBox.minY ||
+    sBox.minY > pBox.maxY
+  ) {
+    return false;
+  }
+
   let inside = 0;
-  for (const [x, y] of points) {
+  for (let i = 0; i < points.length; i++) {
+    const [x, y] = points[i];
+    if (x < pBox.minX || x > pBox.maxX || y < pBox.minY || y > pBox.maxY) continue;
     if (pointInPolygon({ x, y }, polygon)) inside++;
   }
   if (inside / points.length >= threshold) return true;
@@ -54,8 +110,11 @@ export function strokeInPolygon(points: StrokePoint[], polygon: Point[], thresho
       for (let s = 0; s <= samplesPerSegment; s++) {
         if (i > 0 && s === 0) continue;
         const t = s / samplesPerSegment;
+        const sx = x1 + (x2 - x1) * t;
+        const sy = y1 + (y2 - y1) * t;
         totalSamples++;
-        if (pointInPolygon({ x: x1 + (x2 - x1) * t, y: y1 + (y2 - y1) * t }, polygon)) {
+        if (sx < pBox.minX || sx > pBox.maxX || sy < pBox.minY || sy > pBox.maxY) continue;
+        if (pointInPolygon({ x: sx, y: sy }, polygon)) {
           insideSamples++;
         }
       }

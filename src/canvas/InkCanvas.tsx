@@ -7,9 +7,12 @@ import {
   extractClosedLassoPolygon,
   isApproximatelyStraight,
   isEraserPointer,
+  polygonBounds,
   resolveLassoPolygonOnRelease,
+  simplifyPolygon,
   straightenStrokePoints,
   strokeInPolygon,
+  unionBounds,
   type AABB,
   type Point,
   type StrokePoint,
@@ -356,6 +359,20 @@ export function InkCanvas({ session, viewportRef, active }: Props) {
     }
   }, [prepareInteraction]);
 
+function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
+  ctx.save();
+  ctx.setLineDash([5, 4]);
+  ctx.strokeStyle = '#6366f1';
+  ctx.lineWidth = 1.2;
+  ctx.strokeRect(
+    bounds.minX - 6,
+    bounds.minY - 6,
+    bounds.maxX - bounds.minX + 12,
+    bounds.maxY - bounds.minY + 12,
+  );
+  ctx.restore();
+}
+
   /** 올가미 선택 객체 실시간 드래그 시 Interaction Overlay 상에 획과 점선 Bounding Box 렌더링 */
   const drawMoveInteraction = useCallback(
     (selectedStrokes: Stroke[], bounds: AABB, offset: Point) => {
@@ -367,18 +384,27 @@ export function InkCanvas({ session, viewportRef, active }: Props) {
       for (const s of selectedStrokes) {
         drawStroke(ctx, s);
       }
-      ctx.setLineDash([5, 4]);
-      ctx.strokeStyle = '#6366f1';
-      ctx.lineWidth = 1.2;
-      ctx.strokeRect(
-        bounds.minX - 6,
-        bounds.minY - 6,
-        bounds.maxX - bounds.minX + 12,
-        bounds.maxY - bounds.minY + 12,
-      );
+      drawSelectionBoundingBox(ctx, bounds);
       ctx.restore();
     },
     [prepareInteraction],
+  );
+
+  /** 올가미 선택 완료 후 Committed Canvas 재렌더 없이 Interaction Overlay 에만 선택 점선 박스를 즉시 표시 */
+  const drawSelectionOverlay = useCallback(
+    (boundsOverride?: AABB | null) => {
+      const r = prepareInteraction(true);
+      if (!r) return;
+      let bounds = boundsOverride;
+      if (bounds === undefined) {
+        const sel = useSessions.getState().sessions[session.id]?.lassoIds ?? [];
+        bounds = sel.length ? session.strokes.boundsOf(sel) : null;
+      }
+      if (bounds) {
+        drawSelectionBoundingBox(r.ctx, bounds);
+      }
+    },
+    [prepareInteraction, session],
   );
 
   /** 올가미 종료 또는 취소 시 Interaction Overlay 깨끗이 초기화 */
@@ -443,7 +469,7 @@ export function InkCanvas({ session, viewportRef, active }: Props) {
       chunkIdx: number,
       canvas: HTMLCanvasElement,
       allStrokes: ReadonlyArray<Stroke>,
-      lassoBounds: AABB | null,
+      _lassoBounds: AABB | null,
       excludedIds?: Set<string>,
     ) => {
       const r = prepareChunk(chunkIdx, canvas, true);
@@ -453,19 +479,6 @@ export function InkCanvas({ session, viewportRef, active }: Props) {
         if (excludedIds && excludedIds.has(s.id)) continue;
         if (!intersects(cachedBounds(s), view)) continue;
         drawStroke(ctx, s);
-      }
-      if (!excludedIds && lassoBounds && intersects(lassoBounds, view)) {
-        ctx.save();
-        ctx.setLineDash([5, 4]);
-        ctx.strokeStyle = '#6366f1';
-        ctx.lineWidth = 1.2;
-        ctx.strokeRect(
-          lassoBounds.minX - 6,
-          lassoBounds.minY - 6,
-          lassoBounds.maxX - lassoBounds.minX + 12,
-          lassoBounds.maxY - lassoBounds.minY + 12,
-        );
-        ctx.restore();
       }
     },
     [prepareChunk],
@@ -525,8 +538,11 @@ export function InkCanvas({ session, viewportRef, active }: Props) {
 
       // 같은 프레임에서 wet 레이어도 갱신 → 펜을 뗄 때 dry 전환 깜빡임 없음
       drawWet();
+      if (!live.current && !excludedIds) {
+        drawSelectionOverlay(b);
+      }
     },
-    [session, renderSingleChunk, drawWet, updateChunkCount],
+    [session, renderSingleChunk, drawWet, drawSelectionOverlay, updateChunkCount],
   );
 
   const requestDraw = useCallback(() => {
@@ -575,19 +591,22 @@ export function InkCanvas({ session, viewportRef, active }: Props) {
   // 2. 뷰 상태 변경(올가미 선택, 줌, 탭 활성화, 현재 페이지) 시에만 캔버스 재렌더
   useEffect(() => {
     const prev = prevViewState.current;
-    const viewChanged =
+    const baseViewChanged =
       !prev ||
-      prev.lassoIds !== lassoIds ||
       prev.zoom !== zoom ||
       prev.active !== active ||
       prev.sessionId !== session.id ||
       prev.currentPageIndex !== currentPageIndex;
+    const lassoChanged = !prev || prev.lassoIds !== lassoIds;
     prevViewState.current = { lassoIds, zoom, active, sessionId: session.id, currentPageIndex };
 
-    if (viewChanged) {
+    if (baseViewChanged) {
       requestDraw();
+    } else if (lassoChanged && !live.current) {
+      // 올가미 선택 변경만 있는 경우 Committed Canvas 전체 재렌더 없이 Interaction Overlay 만 즉시 갱신
+      drawSelectionOverlay();
     }
-  }, [lassoIds, zoom, active, session.id, currentPageIndex, requestDraw]);
+  }, [lassoIds, zoom, active, session.id, currentPageIndex, requestDraw, drawSelectionOverlay]);
 
   useEffect(() => {
     const viewport = viewportRef.current;
@@ -1133,23 +1152,40 @@ export function InkCanvas({ session, viewportRef, active }: Props) {
         }
         return;
       } else if (l.kind === 'lasso') {
-        clearInteraction();
         if (cancelled) {
+          clearInteraction();
           session.patch({ lassoIds: [], moveMode: false });
-        } else {
-          const closed =
-            l.closedPoly ??
-            resolveLassoPolygonOnRelease(l.poly, { closeDistance: 48, minLoopLength: 24 });
-          if (closed) {
-            const ids = session.strokes
-              .getAll()
-              .filter((s) => strokeInPolygon(s.points, closed))
-              .map((s) => s.id);
-            session.patch({ lassoIds: ids, moveMode: ids.length > 0 });
-          } else {
-            session.patch({ lassoIds: [], moveMode: false });
-          }
+          return;
         }
+        const closed =
+          l.closedPoly ??
+          resolveLassoPolygonOnRelease(l.poly, { closeDistance: 48, minLoopLength: 24 });
+        if (closed) {
+          const simplified = simplifyPolygon(closed, 3);
+          const pBox = polygonBounds(simplified);
+          const candidates = getStrokesInYRange(session, pBox.minY, pBox.maxY);
+          const selected: Stroke[] = [];
+          const selectedBounds: AABB[] = [];
+          for (let i = 0; i < candidates.length; i++) {
+            const s = candidates[i];
+            const sBox = cachedBounds(s);
+            if (!intersects(sBox, pBox)) continue;
+            if (strokeInPolygon(s.points, simplified, 0.6, pBox, sBox)) {
+              selected.push(s);
+              selectedBounds.push(sBox);
+            }
+          }
+          const ids = selected.map((s) => s.id);
+          const selBox = selectedBounds.length > 0 ? unionBounds(selectedBounds) : null;
+          session.patch({ lassoIds: ids, moveMode: ids.length > 0 });
+          prepareWet(true);
+          drawSelectionOverlay(selBox);
+        } else {
+          clearInteraction();
+          prepareWet(true);
+          session.patch({ lassoIds: [], moveMode: false });
+        }
+        return;
       } else if (l.kind === 'move') {
         cancelAnimationFrame(moveRaf);
         moveRaf = 0;
