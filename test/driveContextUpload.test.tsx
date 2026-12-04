@@ -91,6 +91,9 @@ describe('REQ_DRIVE_CONTEXT_UPLOAD_WITH_PATH: 좌측 파일 목록 우클릭 Goo
     });
 
     render(<LeftSidebar />);
+    // 기본 닫힘 상태의 폴더(대학원 -> 선형대수)를 펼친 뒤 내부 노트 다중 선택
+    fireEvent.click(screen.getByTestId('folder-row-f_grad'));
+    fireEvent.click(screen.getByTestId('folder-row-f_math'));
     // Ctrl+클릭으로 2개 문서 다중 선택
     fireEvent.click(screen.getByTestId('note-row-n_1'), { ctrlKey: true });
     fireEvent.click(screen.getByTestId('note-row-n_2'), { ctrlKey: true });
