@@ -264,17 +264,39 @@ export class NoteSession {
       rawContent as { type?: string; content?: Array<{ type?: string; attrs?: Record<string, unknown> }> },
       initialPages,
     );
+    const initialEditable = settings.tool === 'none';
     this.host.className = 'editor-host';
+    const blockInDrawingMode = (_view: unknown, event: Event) => {
+      if (useSettings.getState().tool !== 'none') {
+        event.preventDefault();
+        this.blurEditor();
+        return true;
+      }
+      return false;
+    };
     this.editor = new Editor({
       element: this.host,
+      editable: initialEditable,
       extensions: buildExtensions({ noteId: record.id, getHistory: () => this.history }),
       content: normalizedInitialContent as never,
       editorProps: {
-        attributes: { class: 'prose-note', spellcheck: 'false' },
+        attributes: {
+          class: 'prose-note',
+          spellcheck: 'false',
+          inputmode: initialEditable ? 'text' : 'none',
+          tabindex: initialEditable ? '0' : '-1',
+        },
+        handleDOMEvents: {
+          focus: blockInDrawingMode,
+          keydown: blockInDrawingMode,
+          beforeinput: blockInDrawingMode,
+          compositionstart: blockInDrawingMode,
+        },
         handlePaste: (_view, event) => this.handlePaste(event),
         handleDrop: (_view, event) => this.handleDrop(event as DragEvent),
       },
     });
+    this.syncEditorEditability(false);
 
     // 블록 ID 부여 후 "편집 안 함(Clean)" 기준값을 마운트 직후 최초 직렬화 값으로 확정
     this.editor.view.dispatch(this.editor.state.tr.setMeta(ASSIGN_IDS_META, true).setMeta('addToHistory', false));
@@ -1225,6 +1247,28 @@ export class NoteSession {
     return readCursorFontSizePx(this.editor.state);
   }
 
+  /** 현재 읽기 전용 상태 및 활성 도구(tool === 'none')에 맞춰 에디터 편집 가능 상태와 inputMode를 동기화한다. */
+  syncEditorEditability(readOnly?: boolean) {
+    if (!this.editor || this.editor.isDestroyed) return;
+    const isReadOnly = readOnly ?? this.ui.readOnly;
+    const canEdit = !isReadOnly && useSettings.getState().tool === 'none';
+    if (this.editor.isEditable !== canEdit) {
+      this.editor.setEditable(canEdit);
+    }
+    try {
+      const dom = this.editor.view?.dom;
+      if (dom) {
+        dom.inputMode = canEdit ? 'text' : 'none';
+        dom.tabIndex = canEdit ? 0 : -1;
+      }
+    } catch {
+      /* ignore mock view errors */
+    }
+    if (!canEdit) {
+      this.blurEditor();
+    }
+  }
+
   /** 에디터가 포커스를 가지고 있을 때 스크롤 튐 없이 포커스만 안전하게 해제한다. */
   blurEditor() {
     if (!this.editor || this.editor.isDestroyed) return;
@@ -2164,7 +2208,7 @@ export class NoteSession {
       const file = await h.getFile();
       if (this.ui.external === 'deleted') {
         this.patch({ external: null, readOnly: false });
-        this.editor.setEditable(true);
+        this.syncEditorEditability(false);
       }
       const lm = file.lastModified;
       if (lm === this.record.fileLastModified || lm <= this.ignoreModifiedUntil) return;
