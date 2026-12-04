@@ -29,18 +29,19 @@ export function computeThumbnailScrollTopForPage(
   pageIndex: number,
   totalItems: number,
   viewportHeight: number,
+  rowHeight = THUMBNAIL_ROW_HEIGHT,
 ): number {
   if (totalItems <= 0) return 0;
   const clampedIdx = Math.max(0, Math.min(totalItems - 1, pageIndex));
   const totalRows = Math.ceil(totalItems / THUMBNAIL_GRID_COLS);
   const targetRow = Math.floor(clampedIdx / THUMBNAIL_GRID_COLS);
-  const itemTop = targetRow * THUMBNAIL_ROW_HEIGHT;
+  const itemTop = targetRow * rowHeight;
   if (viewportHeight <= 0) {
     return itemTop;
   }
-  const totalContentHeight = totalRows * THUMBNAIL_ROW_HEIGHT;
+  const totalContentHeight = totalRows * rowHeight;
   const maxScrollTop = Math.max(0, totalContentHeight - viewportHeight);
-  const centered = itemTop - Math.max(0, Math.floor((viewportHeight - THUMBNAIL_ROW_HEIGHT) / 2));
+  const centered = itemTop - Math.max(0, Math.floor((viewportHeight - rowHeight) / 2));
   return Math.max(0, Math.min(maxScrollTop, centered));
 }
 
@@ -67,6 +68,7 @@ export function computeThumbnailVirtualRange(
   scrollTop: number,
   viewportHeight: number,
   activePageIndex = 0,
+  rowHeight = THUMBNAIL_ROW_HEIGHT,
 ): { startIdx: number; endIdx: number; topSpacerHeight: number; bottomSpacerHeight: number } {
   if (totalItems <= 0) {
     return { startIdx: 0, endIdx: -1, topSpacerHeight: 0, bottomSpacerHeight: 0 };
@@ -87,13 +89,13 @@ export function computeThumbnailVirtualRange(
     return {
       startIdx,
       endIdx,
-      topSpacerHeight: startRow * THUMBNAIL_ROW_HEIGHT,
-      bottomSpacerHeight: Math.max(0, (totalRows - 1 - endRow) * THUMBNAIL_ROW_HEIGHT),
+      topSpacerHeight: startRow * rowHeight,
+      bottomSpacerHeight: Math.max(0, (totalRows - 1 - endRow) * rowHeight),
     };
   }
 
-  const startRow = Math.max(0, Math.min(totalRows - 1, Math.floor(scrollTop / THUMBNAIL_ROW_HEIGHT)));
-  const visibleRows = Math.max(1, Math.ceil(viewportHeight / THUMBNAIL_ROW_HEIGHT));
+  const startRow = Math.max(0, Math.min(totalRows - 1, Math.floor(scrollTop / rowHeight)));
+  const visibleRows = Math.max(1, Math.ceil(viewportHeight / rowHeight));
   // 2열 기준 8~10개(4~5행) 수준만 마운트되도록 상한을 5행(10개)으로 제한
   const boundedRows = Math.min(5, Math.max(4, visibleRows + 1));
   const endRow = Math.min(totalRows - 1, startRow + boundedRows - 1);
@@ -103,8 +105,8 @@ export function computeThumbnailVirtualRange(
   return {
     startIdx,
     endIdx,
-    topSpacerHeight: startRow * THUMBNAIL_ROW_HEIGHT,
-    bottomSpacerHeight: Math.max(0, (totalRows - 1 - endRow) * THUMBNAIL_ROW_HEIGHT),
+    topSpacerHeight: startRow * rowHeight,
+    bottomSpacerHeight: Math.max(0, (totalRows - 1 - endRow) * rowHeight),
   };
 }
 
@@ -311,14 +313,17 @@ export function PageThumbnailList({ session }: { session: NoteSession | null }) 
   const storeUI = useSessionUI(session?.id ?? null);
   const ui = session?.ui ?? storeUI;
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const alignedSessionRef = useRef<string | null>(null);
+  const lastAlignedRef = useRef<{ sessionId: string; pageIdx: number; hasViewport: boolean } | null>(null);
+  const hasUserScrolledRef = useRef<boolean>(false);
   const lastManualScrollAtRef = useRef<number>(0);
   const lastProgrammaticScrollAtRef = useRef<number>(0);
   const lastProgrammaticTargetRef = useRef<number>(-1);
 
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(0);
+  const [measuredRowHeight, setMeasuredRowHeight] = useState(THUMBNAIL_ROW_HEIGHT);
   const [thumbnailUrls, setThumbnailUrls] = useState<Record<number, string>>(() =>
     session ? thumbnailPipeline.getNoteCacheSnapshot(session.id) : {},
   );
@@ -329,8 +334,8 @@ export function PageThumbnailList({ session }: { session: NoteSession | null }) 
   const currentIdx = Math.max(0, Math.min(totalPages - 1, ui.currentPageIndex));
 
   const virtualRange = useMemo(
-    () => computeThumbnailVirtualRange(totalPages, scrollTop, viewportHeight, currentIdx),
-    [totalPages, scrollTop, viewportHeight, currentIdx],
+    () => computeThumbnailVirtualRange(totalPages, scrollTop, viewportHeight, currentIdx, measuredRowHeight),
+    [totalPages, scrollTop, viewportHeight, currentIdx, measuredRowHeight],
   );
 
   const visibleItems = useMemo(() => {
@@ -375,17 +380,24 @@ export function PageThumbnailList({ session }: { session: NoteSession | null }) 
     [session, visibleItems],
   );
 
-  // 사이드바 컨테이너 높이 측정
+  // 사이드바 컨테이너 높이 및 실제 2열 그리드 행 높이 측정 (가상 스페이서 높이 일치)
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
-    const syncHeight = () => {
+    const syncMetrics = () => {
       const h = el.clientHeight || 0;
       setViewportHeight((prev) => (prev === h ? prev : h));
+      const firstCard = gridRef.current?.firstElementChild as HTMLElement | null;
+      const cardH = firstCard ? Math.round(firstCard.getBoundingClientRect().height) : 0;
+      if (cardH > 40) {
+        const nextRowH = cardH + 8; // grid gap-2 (8px)
+        setMeasuredRowHeight((prev) => (Math.abs(prev - nextRowH) <= 1 ? prev : nextRowH));
+      }
     };
-    syncHeight();
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncHeight) : null;
+    syncMetrics();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncMetrics) : null;
     ro?.observe(el);
+    if (gridRef.current) ro?.observe(gridRef.current);
     return () => ro?.disconnect();
   }, [session?.id]);
 
@@ -428,37 +440,59 @@ export function PageThumbnailList({ session }: { session: NoteSession | null }) 
     return unsub;
   }, [session, scheduleVisibleThumbnails]);
 
-  // 페이지 탭 진입(마운트)·노트 전환·본문 페이지 이동 시 현재 보고 있는 페이지 위치로 사이드바 자동 스크롤
+  // 세션 전환 시 사용자 수동 스크롤 플래그 초기화
+  useEffect(() => {
+    hasUserScrolledRef.current = false;
+  }, [session?.id]);
+
+  // 페이지 탭 진입(마운트)·노트 전환·본문 페이지 이동 시에만 현재 페이지로 자동 스크롤
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!session || !el || totalPages <= 0) return;
 
-    const isInitialForSession = alignedSessionRef.current !== session.id;
-    const manualRecently = Date.now() - lastManualScrollAtRef.current < 1500;
-    if (!isInitialForSession && manualRecently) return;
+    const prev = lastAlignedRef.current;
+    const isNewSession = prev?.sessionId !== session.id;
+    const isPageChanged = prev !== null && prev.sessionId === session.id && prev.pageIdx !== currentIdx;
+    const isInitialViewportReady =
+      prev !== null &&
+      prev.sessionId === session.id &&
+      !prev.hasViewport &&
+      viewportHeight > 0 &&
+      !hasUserScrolledRef.current;
 
-    const rowTop = Math.floor(currentIdx / THUMBNAIL_GRID_COLS) * THUMBNAIL_ROW_HEIGHT;
+    if (!isNewSession && !isPageChanged && !isInitialViewportReady) return;
+    if (isPageChanged && Date.now() - lastManualScrollAtRef.current < 1500) {
+      lastAlignedRef.current = { sessionId: session.id, pageIdx: currentIdx, hasViewport: viewportHeight > 0 };
+      return;
+    }
+
+    const rowTop = Math.floor(currentIdx / THUMBNAIL_GRID_COLS) * measuredRowHeight;
     const isAlreadyVisible =
-      !isInitialForSession &&
+      !isNewSession &&
+      !isInitialViewportReady &&
       viewportHeight > 0 &&
       rowTop >= el.scrollTop &&
-      rowTop + THUMBNAIL_ROW_HEIGHT <= el.scrollTop + viewportHeight;
-    if (isAlreadyVisible) return;
+      rowTop + measuredRowHeight <= el.scrollTop + viewportHeight;
+    if (isAlreadyVisible) {
+      lastAlignedRef.current = { sessionId: session.id, pageIdx: currentIdx, hasViewport: viewportHeight > 0 };
+      return;
+    }
 
-    const targetTop = computeThumbnailScrollTopForPage(currentIdx, totalPages, viewportHeight);
-    alignedSessionRef.current = session.id;
+    const targetTop = computeThumbnailScrollTopForPage(currentIdx, totalPages, viewportHeight, measuredRowHeight);
+    lastAlignedRef.current = { sessionId: session.id, pageIdx: currentIdx, hasViewport: viewportHeight > 0 };
     lastProgrammaticScrollAtRef.current = Date.now();
     lastProgrammaticTargetRef.current = targetTop;
     el.scrollTop = targetTop;
     setScrollTop(targetTop);
-  }, [session?.id, currentIdx, totalPages, viewportHeight]);
+  }, [session?.id, currentIdx, totalPages, viewportHeight, measuredRowHeight]);
 
   const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
     const curTop = e.currentTarget.scrollTop;
     const isProgrammatic =
-      Date.now() - lastProgrammaticScrollAtRef.current < 150 ||
+      Date.now() - lastProgrammaticScrollAtRef.current < 150 &&
       Math.abs(curTop - lastProgrammaticTargetRef.current) <= 2;
     if (!isProgrammatic) {
+      hasUserScrolledRef.current = true;
       lastManualScrollAtRef.current = Date.now();
     }
     setScrollTop(curTop);
@@ -535,12 +569,13 @@ export function PageThumbnailList({ session }: { session: NoteSession | null }) 
         ref={scrollContainerRef}
         data-testid="thumbnail-scroll-container"
         onScroll={handleScroll}
+        style={{ overflowAnchor: 'none' }}
         className="min-h-0 flex-1 overflow-y-auto p-2"
       >
         {virtualRange.topSpacerHeight > 0 && (
           <div style={{ height: `${virtualRange.topSpacerHeight}px` }} aria-hidden />
         )}
-        <div className="grid grid-cols-2 gap-2">
+        <div ref={gridRef} className="grid grid-cols-2 gap-2">
           {visibleItems.map((it) => {
             const isCurrent = it.pageNumber - 1 === currentIdx;
             const thumbUrl = thumbnailUrls[it.pageNumber];
