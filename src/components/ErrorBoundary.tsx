@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { diagLogger } from '../lib/diagnostics/diagLogger';
 
 interface Props {
   children: ReactNode;
@@ -22,6 +23,11 @@ export class ErrorBoundary extends Component<Props, State> {
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error('[EduInk] 렌더링 오류', error, info.componentStack);
+    const combinedStack = [error.stack, info.componentStack].filter(Boolean).join('\n');
+    diagLogger.log('error', 'render', error.message || error.name || 'Render Error', {
+      error,
+      stack: combinedStack || undefined,
+    });
   }
 
   componentDidUpdate(prev: Props) {

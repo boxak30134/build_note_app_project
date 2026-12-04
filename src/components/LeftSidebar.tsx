@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   ChevronDown,
@@ -42,10 +42,17 @@ import { getSession } from '../session/NoteSession';
 import { uploadSelectedNotesToDrive } from '../modules/sync/driveSyncEngine';
 import { useSettings } from '../store/settingsStore';
 import { PageThumbnailList, extractPageItems } from './PageThumbnailList';
+import {
+  FILE_TREE_STALL_MS,
+  PAGE_LIST_STALL_MS,
+  measureNextPaint,
+  perfNow,
+} from '../lib/diagnostics/perfMonitor';
 
 type Menu = { x: number; y: number; kind: 'note' | 'folder'; id: string } | null;
 
 export function LeftSidebar() {
+  const renderStartMs = perfNow();
   const folders = useLiveQuery(() => db.folders.toArray(), []) ?? [];
   const notes = useLiveQuery(() => db.notes.toArray(), []) ?? [];
   const [query, setQuery] = useState('');
@@ -80,6 +87,17 @@ export function LeftSidebar() {
     () => (q ? liveNotes.filter((n) => n.title.toLowerCase().includes(q) || (n.plainText || n.markdown || '').toLowerCase().includes(q)) : []),
     [q, liveNotes],
   );
+
+  useEffect(() => {
+    if (sidebarView !== 'files') return;
+    return measureNextPaint(
+      'ui',
+      'file_tree_render_stall',
+      FILE_TREE_STALL_MS,
+      { noteCount: liveNotes.length, folderCount: liveFolders.length, hasQuery: q.length > 0 },
+      renderStartMs,
+    );
+  }, [sidebarView, q, liveNotes.length, liveFolders.length]);
 
   const newNote = async () => {
     const n = emptyNote({ folderId: selectedFolder });
@@ -575,6 +593,9 @@ export function LeftSidebar() {
             toggleKey(key);
             return;
           }
+          measureNextPaint('ui', 'file_tree_open_stall', FILE_TREE_STALL_MS, {
+            noteCount: liveNotes.length,
+          });
           openTab(n.id);
         }}
         onContextMenu={(e) => {
@@ -617,7 +638,13 @@ export function LeftSidebar() {
               ? 'bg-white text-indigo-700 shadow-xs'
               : 'text-slate-500 hover:text-slate-800'
           }`}
-          onClick={() => setSidebarView('files')}
+          onClick={() => {
+            measureNextPaint('ui', 'file_tree_switch_stall', FILE_TREE_STALL_MS, {
+              noteCount: liveNotes.length,
+              folderCount: liveFolders.length,
+            });
+            setSidebarView('files');
+          }}
         >
           <FolderTree size={13} />
           <span>파일 구조</span>
@@ -630,7 +657,12 @@ export function LeftSidebar() {
               ? 'bg-white text-indigo-700 shadow-xs'
               : 'text-slate-500 hover:text-slate-800'
           }`}
-          onClick={() => setSidebarView('pages')}
+          onClick={() => {
+            measureNextPaint('ui', 'page_list_switch_stall', PAGE_LIST_STALL_MS, {
+              totalPages,
+            });
+            setSidebarView('pages');
+          }}
         >
           <Layers size={13} />
           <span>페이지 ({totalPages})</span>

@@ -3,6 +3,11 @@ import type { Stroke } from '../strokes/StrokeStore';
 import { getPageDimensions, type PageOrientation, type PaperSizeId, type PageStyleId } from './pageTypes';
 import { pdfZoomRenderer } from '../../features/import/pdfZoomRenderer';
 import { attachmentUrl } from '../../storage/opfs';
+import {
+  THUMBNAIL_RENDER_STALL_MS,
+  perfNow,
+  reportPerfStall,
+} from '../../lib/diagnostics/perfMonitor';
 
 export const THUMBNAIL_TARGET_WIDTH = 180;
 export const THUMBNAIL_WEBP_QUALITY = 0.7;
@@ -229,70 +234,81 @@ export class ThumbnailPipeline {
 
   private async renderSingleTarget(target: ThumbnailRenderTarget): Promise<void> {
     if (typeof document === 'undefined') return;
-    const dims = getPageDimensions(target.size ?? 'A4', target.orientation ?? 'portrait');
-    const thumbW = THUMBNAIL_TARGET_WIDTH;
-    const thumbH = Math.max(1, Math.round(thumbW * (dims.height / dims.width)));
-    const scale = thumbW / dims.width;
+    const renderStart = perfNow();
+    let strokeCount = 0;
+    try {
+      const dims = getPageDimensions(target.size ?? 'A4', target.orientation ?? 'portrait');
+      const thumbW = THUMBNAIL_TARGET_WIDTH;
+      const thumbH = Math.max(1, Math.round(thumbW * (dims.height / dims.width)));
+      const scale = thumbW / dims.width;
 
-    const canvas = document.createElement('canvas');
-    canvas.width = thumbW;
-    canvas.height = thumbH;
+      const canvas = document.createElement('canvas');
+      canvas.width = thumbW;
+      canvas.height = thumbH;
 
-    let renderedBg = false;
-    if (target.pdfSrc && (target.pdfPage ?? target.pageNumber) > 0) {
-      renderedBg = await pdfZoomRenderer.renderThumbnailPage({
-        noteId: target.noteId,
-        pdfSrc: target.pdfSrc,
-        pageNumber: target.pdfPage || target.pageNumber,
-        canvas,
-        targetWidth: thumbW,
-      });
-    }
-
-    const strokes = target.getStrokesForPage(target.pageNumber);
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      if (!renderedBg) {
-        canvas.width = 0;
-        canvas.height = 0;
-        return;
+      let renderedBg = false;
+      if (target.pdfSrc && (target.pdfPage ?? target.pageNumber) > 0) {
+        renderedBg = await pdfZoomRenderer.renderThumbnailPage({
+          noteId: target.noteId,
+          pdfSrc: target.pdfSrc,
+          pageNumber: target.pdfPage || target.pageNumber,
+          canvas,
+          targetWidth: thumbW,
+        });
       }
-    } else {
-      if (!renderedBg) {
-        drawPaperBackground(ctx, thumbW, thumbH, target.style ?? 'plain');
-        if (target.templateSrc) {
-          const url = await attachmentUrl(target.noteId, target.templateSrc);
-          if (url) {
-            const img = await loadImageElement(url);
-            if (img) {
-              ctx.drawImage(img, 0, 0, thumbW, thumbH);
+
+      const strokes = target.getStrokesForPage(target.pageNumber);
+      strokeCount = strokes.length;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        if (!renderedBg) {
+          canvas.width = 0;
+          canvas.height = 0;
+          return;
+        }
+      } else {
+        if (!renderedBg) {
+          drawPaperBackground(ctx, thumbW, thumbH, target.style ?? 'plain');
+          if (target.templateSrc) {
+            const url = await attachmentUrl(target.noteId, target.templateSrc);
+            if (url) {
+              const img = await loadImageElement(url);
+              if (img) {
+                ctx.drawImage(img, 0, 0, thumbW, thumbH);
+              }
             }
           }
         }
-      }
 
-      if (strokes.length > 0) {
-        ctx.save();
-        ctx.scale(scale, scale);
-        for (let i = 0; i < strokes.length; i++) {
-          drawStroke(ctx, strokes[i]);
+        if (strokes.length > 0) {
+          ctx.save();
+          ctx.scale(scale, scale);
+          for (let i = 0; i < strokes.length; i++) {
+            drawStroke(ctx, strokes[i]);
+          }
+          ctx.restore();
         }
-        ctx.restore();
       }
-    }
 
-    const entry = await canvasToWebpThumbnailUrl(canvas);
-    if (!entry) return;
+      const entry = await canvasToWebpThumbnailUrl(canvas);
+      if (!entry) return;
 
-    let noteMap = this.caches.get(target.noteId);
-    if (!noteMap) {
-      noteMap = new Map();
-      this.caches.set(target.noteId, noteMap);
+      let noteMap = this.caches.get(target.noteId);
+      if (!noteMap) {
+        noteMap = new Map();
+        this.caches.set(target.noteId, noteMap);
+      }
+      const old = noteMap.get(target.pageNumber);
+      if (old) this.releaseEntry(old);
+      noteMap.set(target.pageNumber, entry);
+      this.listeners.forEach((fn) => fn(target.noteId, target.pageNumber));
+    } finally {
+      reportPerfStall('pdf', 'thumbnail_render_stall', perfNow() - renderStart, THUMBNAIL_RENDER_STALL_MS, {
+        pageNumber: target.pageNumber,
+        strokeCount,
+        hasPdf: Boolean(target.pdfSrc),
+      });
     }
-    const old = noteMap.get(target.pageNumber);
-    if (old) this.releaseEntry(old);
-    noteMap.set(target.pageNumber, entry);
-    this.listeners.forEach((fn) => fn(target.noteId, target.pageNumber));
   }
 
   private async drainQueue() {

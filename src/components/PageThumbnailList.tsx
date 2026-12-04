@@ -18,6 +18,11 @@ import {
   thumbnailPipeline,
   type ThumbnailRenderTarget,
 } from '../core/page/thumbnailPipeline';
+import {
+  PAGE_LIST_STALL_MS,
+  measureNextPaint,
+  perfNow,
+} from '../lib/diagnostics/perfMonitor';
 
 export const THUMBNAIL_GRID_COLS = 2;
 export const THUMBNAIL_ROW_HEIGHT = 172;
@@ -310,6 +315,7 @@ export function PagePreviewCanvas({
 
 /** 좌측 사이드바: 가상 스크롤 + 초경량 180px WebP 이미지 캐시 기반 페이지 썸네일 목록 */
 export function PageThumbnailList({ session }: { session: NoteSession | null }) {
+  const renderStartMs = perfNow();
   const storeUI = useSessionUI(session?.id ?? null);
   const ui = session?.ui ?? storeUI;
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -320,6 +326,7 @@ export function PageThumbnailList({ session }: { session: NoteSession | null }) 
   const lastManualScrollAtRef = useRef<number>(0);
   const lastProgrammaticScrollAtRef = useRef<number>(0);
   const lastProgrammaticTargetRef = useRef<number>(-1);
+  const lastScrollProbeAtRef = useRef<number>(0);
 
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(0);
@@ -486,6 +493,17 @@ export function PageThumbnailList({ session }: { session: NoteSession | null }) 
     setScrollTop(targetTop);
   }, [session?.id, currentIdx, totalPages, viewportHeight, measuredRowHeight]);
 
+  useEffect(() => {
+    if (!session || totalPages <= 0) return;
+    return measureNextPaint(
+      'ui',
+      'page_list_render_stall',
+      PAGE_LIST_STALL_MS,
+      { totalPages, mountedCount: visibleItems.length },
+      renderStartMs,
+    );
+  }, [session?.id, totalPages]);
+
   const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
     const curTop = e.currentTarget.scrollTop;
     const isProgrammatic =
@@ -494,9 +512,14 @@ export function PageThumbnailList({ session }: { session: NoteSession | null }) 
     if (!isProgrammatic) {
       hasUserScrolledRef.current = true;
       lastManualScrollAtRef.current = Date.now();
+      const nowPerf = perfNow();
+      if (nowPerf - lastScrollProbeAtRef.current >= 120) {
+        lastScrollProbeAtRef.current = nowPerf;
+        measureNextPaint('ui', 'page_list_scroll_stall', PAGE_LIST_STALL_MS, { totalPages }, nowPerf);
+      }
     }
     setScrollTop(curTop);
-  }, []);
+  }, [totalPages]);
 
   if (!session) {
     return (
