@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, cleanup, act } from '@testing-library/react';
+import { render, screen, cleanup, act, fireEvent } from '@testing-library/react';
 import {
   PageThumbnailList,
   THUMBNAIL_ROW_HEIGHT,
@@ -76,5 +76,57 @@ describe('왼쪽 사이드바 페이지 탭 진입 시 현재 열람 페이지 �
     expect(scroller.scrollTop).toBe(74 * THUMBNAIL_ROW_HEIGHT);
     const thumb150 = screen.getByTestId('page-thumbnail-150');
     expect(thumb150.getAttribute('data-active')).toBe('true');
+  });
+
+  it('3. 사용자가 수동으로 위아래 스크롤한 뒤에는 1500ms 경과·페이지 수 변경에도 현재 페이지로 강제 복귀하지 않고 overflowAnchor=none을 유지한다', () => {
+    const noteId = 'note-manual-scroll-stay';
+    const pages = Array.from({ length: 100 }, () => createPage());
+    const fakeContent = {
+      type: 'doc',
+      content: Array.from({ length: 100 }, (_, i) => ({
+        type: 'inkTemplate',
+        attrs: { src: `p${i + 1}.png`, width: 595, height: 842, page: i + 1 },
+      })),
+    };
+
+    useSessions.getState().patch(noteId, {
+      id: noteId,
+      loaded: true,
+      pages,
+      currentPageIndex: 49, // 50페이지
+    });
+
+    const mockSession = {
+      id: noteId,
+      record: { id: noteId, title: '100p 노트', content: fakeContent },
+      get ui() {
+        return useSessions.getState().sessions[noteId];
+      },
+      strokes: new StrokeStore(),
+    } as unknown as NoteSession;
+
+    render(<PageThumbnailList session={mockSession} />);
+
+    const scroller = screen.getByTestId('thumbnail-scroll-container');
+    expect(scroller.style.overflowAnchor).toBe('none');
+    expect(scroller.scrollTop).toBe(24 * THUMBNAIL_ROW_HEIGHT);
+
+    // 마운트 직후(150ms 이내) 사용자가 다른 페이지를 보려고 수동 스크롤
+    act(() => {
+      scroller.scrollTop = 300;
+      fireEvent.scroll(scroller);
+    });
+    expect(scroller.scrollTop).toBe(300);
+
+    // 1500ms 이후 페이지 목록이 갱신되더라도(currentIdx 동일) 수동 스크롤 위치 유지
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5000);
+    act(() => {
+      useSessions.getState().patch(noteId, {
+        pages: [...pages, createPage()],
+      });
+    });
+    nowSpy.mockRestore();
+
+    expect(scroller.scrollTop).toBe(300);
   });
 });
