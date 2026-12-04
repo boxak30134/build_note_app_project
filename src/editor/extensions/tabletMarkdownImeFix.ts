@@ -1,9 +1,55 @@
 import { Extension } from '@tiptap/core';
-import { Plugin, PluginKey } from '@tiptap/pm/state';
+import { Plugin, PluginKey, type EditorState } from '@tiptap/pm/state';
+import type { Mark } from '@tiptap/pm/model';
 import type { EditorView } from '@tiptap/pm/view';
 import { isTouchDevice } from '../../core/utils/device';
 
 export const tabletMarkdownImeFixPluginKey = new PluginKey('tabletMarkdownImeFix');
+
+const PRESERVED_STYLE_MARK_NAMES = new Set(['fontSize', 'textColor', 'fontFamily']);
+
+function extractPreservedStyleMarks(state: EditorState, from: number, to: number): Mark[] {
+  const byType = new Map<string, Mark>();
+  const addMarks = (marks: readonly Mark[] | null | undefined) => {
+    if (!marks) return;
+    for (const m of marks) {
+      if (PRESERVED_STYLE_MARK_NAMES.has(m.type.name) && !byType.has(m.type.name)) {
+        byType.set(m.type.name, m);
+      }
+    }
+  };
+
+  addMarks(state.storedMarks);
+  addMarks(state.selection.$from.marks());
+  if (to > from) {
+    state.doc.nodesBetween(from, to, (node) => {
+      if (node.isText) addMarks(node.marks);
+    });
+  }
+  return Array.from(byType.values());
+}
+
+function replaceInlineWithPreservedMarks(
+  view: EditorView,
+  from: number,
+  to: number,
+  content: string,
+  trailingSpace: string,
+  inlineMark: Mark,
+): void {
+  const { state } = view;
+  const preserved = extractPreservedStyleMarks(state, from, to);
+  const contentMarks = [inlineMark, ...preserved.filter((m) => m.type !== inlineMark.type)];
+  const nodes = [state.schema.text(content, contentMarks)];
+  if (trailingSpace) {
+    nodes.push(state.schema.text(trailingSpace, preserved));
+  }
+  const tr = state.tr.replaceWith(from, to, nodes);
+  if (preserved.length > 0) {
+    tr.setStoredMarks(preserved);
+  }
+  view.dispatch(tr);
+}
 
 /**
  * 에디터의 현재 커서 위치 직전 텍스트를 검사하여 마크다운 규칙(Heading, Blockquote, List, Bold 등)을
@@ -45,6 +91,7 @@ export function evaluateMarkdownIme(view: EditorView, force = false): boolean {
   const startPos = $from.start();
   const currentPos = $from.pos;
   const schema = state.schema;
+  const blockPreservedMarks = extractPreservedStyleMarks(state, startPos, currentPos);
 
   // 1. Heading (#, ##, ###, ####, #####, ###### + 공백)
   if (parent.type.name === 'paragraph') {
@@ -55,6 +102,7 @@ export function evaluateMarkdownIme(view: EditorView, force = false): boolean {
       const tr = state.tr
         .delete(startPos, startPos + matchLen)
         .setBlockType(startPos, startPos, schema.nodes.heading, { level });
+      if (blockPreservedMarks.length > 0) tr.setStoredMarks(blockPreservedMarks);
       view.dispatch(tr);
       return true;
     }
@@ -71,6 +119,7 @@ export function evaluateMarkdownIme(view: EditorView, force = false): boolean {
       if (range) {
         tr.wrap(range, [{ type: schema.nodes.blockquote }]);
       }
+      if (blockPreservedMarks.length > 0) tr.setStoredMarks(blockPreservedMarks);
       view.dispatch(tr);
       return true;
     }
@@ -87,6 +136,7 @@ export function evaluateMarkdownIme(view: EditorView, force = false): boolean {
       if (range) {
         tr.wrap(range, [{ type: schema.nodes.bulletList }, { type: schema.nodes.listItem }]);
       }
+      if (blockPreservedMarks.length > 0) tr.setStoredMarks(blockPreservedMarks);
       view.dispatch(tr);
       return true;
     }
@@ -103,6 +153,7 @@ export function evaluateMarkdownIme(view: EditorView, force = false): boolean {
       if (range) {
         tr.wrap(range, [{ type: schema.nodes.orderedList }, { type: schema.nodes.listItem }]);
       }
+      if (blockPreservedMarks.length > 0) tr.setStoredMarks(blockPreservedMarks);
       view.dispatch(tr);
       return true;
     }
@@ -116,6 +167,7 @@ export function evaluateMarkdownIme(view: EditorView, force = false): boolean {
       const tr = state.tr
         .delete(startPos, startPos + matchLen)
         .setBlockType(startPos, startPos, schema.nodes.codeBlock);
+      if (blockPreservedMarks.length > 0) tr.setStoredMarks(blockPreservedMarks);
       view.dispatch(tr);
       return true;
     }
@@ -132,13 +184,7 @@ export function evaluateMarkdownIme(view: EditorView, force = false): boolean {
       const from = startPos + matchIndex + prefix.length;
       const to = currentPos;
 
-      const boldMark = schema.marks.bold.create();
-      const tr = state.tr.replaceWith(
-        from,
-        to,
-        schema.text(content + trailingSpace, [boldMark]),
-      );
-      view.dispatch(tr);
+      replaceInlineWithPreservedMarks(view, from, to, content, trailingSpace, schema.marks.bold.create());
       return true;
     }
   }
@@ -155,13 +201,7 @@ export function evaluateMarkdownIme(view: EditorView, force = false): boolean {
       const from = startPos + matchIndex + prefix.length;
       const to = currentPos;
 
-      const italicMark = schema.marks.italic.create();
-      const tr = state.tr.replaceWith(
-        from,
-        to,
-        schema.text(content + trailingSpace, [italicMark]),
-      );
-      view.dispatch(tr);
+      replaceInlineWithPreservedMarks(view, from, to, content, trailingSpace, schema.marks.italic.create());
       return true;
     }
   }
@@ -177,13 +217,7 @@ export function evaluateMarkdownIme(view: EditorView, force = false): boolean {
       const from = startPos + matchIndex + prefix.length;
       const to = currentPos;
 
-      const strikeMark = schema.marks.strike.create();
-      const tr = state.tr.replaceWith(
-        from,
-        to,
-        schema.text(content + trailingSpace, [strikeMark]),
-      );
-      view.dispatch(tr);
+      replaceInlineWithPreservedMarks(view, from, to, content, trailingSpace, schema.marks.strike.create());
       return true;
     }
   }
@@ -199,13 +233,7 @@ export function evaluateMarkdownIme(view: EditorView, force = false): boolean {
       const from = startPos + matchIndex + prefix.length;
       const to = currentPos;
 
-      const codeMark = schema.marks.code.create();
-      const tr = state.tr.replaceWith(
-        from,
-        to,
-        schema.text(content + trailingSpace, [codeMark]),
-      );
-      view.dispatch(tr);
+      replaceInlineWithPreservedMarks(view, from, to, content, trailingSpace, schema.marks.code.create());
       return true;
     }
   }
