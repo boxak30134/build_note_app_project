@@ -4,6 +4,7 @@ import { getPageDimensions, type PageOrientation, type PaperSizeId, type PageSty
 import { pdfZoomRenderer } from '../../features/import/pdfZoomRenderer';
 import { attachmentUrl } from '../../storage/opfs';
 import {
+  THUMBNAIL_PDF_RENDER_STALL_MS,
   THUMBNAIL_RENDER_STALL_MS,
   perfNow,
   reportPerfStall,
@@ -12,6 +13,7 @@ import {
 export const THUMBNAIL_TARGET_WIDTH = 180;
 export const THUMBNAIL_WEBP_QUALITY = 0.7;
 export const THUMBNAIL_SCROLL_DEBOUNCE_MS = 100;
+export const THUMBNAIL_STROKE_YIELD_BATCH = 80;
 
 export interface ThumbnailRenderTarget {
   noteId: string;
@@ -128,6 +130,7 @@ export class ThumbnailPipeline {
   private queuedKeys = new Set<string>();
   private running = false;
   private paused = false;
+  private evictedNoteIds = new Set<string>();
   private listeners = new Set<CacheChangeListener>();
   private pauseListeners = new Set<(paused: boolean) => void>();
 
@@ -194,6 +197,7 @@ export class ThumbnailPipeline {
   }
 
   evictNote(noteId: string) {
+    this.evictedNoteIds.add(noteId);
     const map = this.caches.get(noteId);
     if (map) {
       map.forEach((entry) => this.releaseEntry(entry));
@@ -217,6 +221,7 @@ export class ThumbnailPipeline {
       this.queuedKeys.clear();
     }
     for (const target of targets) {
+      this.evictedNoteIds.delete(target.noteId);
       if (this.getCachedUrl(target.noteId, target.pageNumber)) continue;
       const k = this.keyOf(target.noteId, target.pageNumber);
       if (this.queuedKeys.has(k)) continue;
@@ -235,7 +240,9 @@ export class ThumbnailPipeline {
   private async renderSingleTarget(target: ThumbnailRenderTarget): Promise<void> {
     if (typeof document === 'undefined') return;
     const renderStart = perfNow();
+    let totalYieldMs = 0;
     let strokeCount = 0;
+    let aborted = false;
     try {
       const dims = getPageDimensions(target.size ?? 'A4', target.orientation ?? 'portrait');
       const thumbW = THUMBNAIL_TARGET_WIDTH;
@@ -285,6 +292,27 @@ export class ThumbnailPipeline {
           ctx.scale(scale, scale);
           for (let i = 0; i < strokes.length; i++) {
             drawStroke(ctx, strokes[i]);
+            if (i + 1 < strokes.length && (i + 1) % THUMBNAIL_STROKE_YIELD_BATCH === 0) {
+              ctx.restore();
+              const y0 = perfNow();
+              await new Promise((r) => setTimeout(r, 0));
+              totalYieldMs += perfNow() - y0;
+              if (this.paused || this.evictedNoteIds.has(target.noteId)) {
+                canvas.width = 0;
+                canvas.height = 0;
+                if (this.paused && !this.evictedNoteIds.has(target.noteId)) {
+                  const k = this.keyOf(target.noteId, target.pageNumber);
+                  if (!this.queuedKeys.has(k) && !this.getCachedUrl(target.noteId, target.pageNumber)) {
+                    this.queuedKeys.add(k);
+                    this.queue.unshift(target);
+                  }
+                }
+                aborted = true;
+                return;
+              }
+              ctx.save();
+              ctx.scale(scale, scale);
+            }
           }
           ctx.restore();
         }
@@ -303,11 +331,21 @@ export class ThumbnailPipeline {
       noteMap.set(target.pageNumber, entry);
       this.listeners.forEach((fn) => fn(target.noteId, target.pageNumber));
     } finally {
-      reportPerfStall('pdf', 'thumbnail_render_stall', perfNow() - renderStart, THUMBNAIL_RENDER_STALL_MS, {
-        pageNumber: target.pageNumber,
-        strokeCount,
-        hasPdf: Boolean(target.pdfSrc),
-      });
+      if (!aborted) {
+        const hasPdf = Boolean(target.pdfSrc);
+        const thresholdMs = hasPdf ? THUMBNAIL_PDF_RENDER_STALL_MS : THUMBNAIL_RENDER_STALL_MS;
+        reportPerfStall(
+          'pdf',
+          'thumbnail_render_stall',
+          perfNow() - renderStart - totalYieldMs,
+          thresholdMs,
+          {
+            pageNumber: target.pageNumber,
+            strokeCount,
+            hasPdf,
+          },
+        );
+      }
     }
   }
 

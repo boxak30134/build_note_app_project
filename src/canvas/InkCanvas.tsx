@@ -47,7 +47,7 @@ const LONG_PRESS_MS = 500;
 const LONG_PRESS_RADIUS = 5;
 
 type Live =
-  | { kind: 'draw'; pointerId: number; stroke: Stroke; lastRenderedIndex: number; lastMovePerfMs: number; maxMoveGapMs: number }
+  | { kind: 'draw'; pointerId: number; stroke: Stroke; lastRenderedIndex: number; maxRenderFrameMs: number }
   | { kind: 'erase'; pointerId: number; commandId?: string; trail: Point[] }
   | { kind: 'lasso'; pointerId: number; poly: Point[]; closedPoly: Point[] | null }
   | {
@@ -166,6 +166,7 @@ export function InkCanvas({ session, viewportRef, active }: Props) {
   const predicted = useRef<StrokePoint[]>([]);
   const frame = useRef(0);
   const wetFrame = useRef(0);
+  const wetRequestedAtRef = useRef(0);
   /** 지우개 드래그 중 destination-out 마스크가 적용된 청크 인덱스 집합 (pointerup 시 clean restore) */
   const dirtyEraseChunks = useRef<Set<number>>(new Set());
   /** 방금 pointerup 에서 Committed Canvas 에 직접 베이크 완료한 스트로크 추적 (중복 Full Redraw 방지) */
@@ -579,6 +580,7 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
     cancelAnimationFrame(frame.current);
     cancelAnimationFrame(wetFrame.current);
     wetFrame.current = 0;
+    wetRequestedAtRef.current = 0;
     frame.current = requestAnimationFrame(() => {
       frame.current = 0;
       draw();
@@ -588,9 +590,19 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
   /** 필기 중에는 wet 레이어만 다시 그린다 (확정 스트로크 전체 재렌더 없음) */
   const requestWet = useCallback(() => {
     if (wetFrame.current) return;
+    wetRequestedAtRef.current = perfNow();
     wetFrame.current = requestAnimationFrame(() => {
       wetFrame.current = 0;
+      const scheduledAt = wetRequestedAtRef.current;
+      wetRequestedAtRef.current = 0;
       drawWet();
+      const l = live.current;
+      if (scheduledAt > 0 && l?.kind === 'draw') {
+        const frameLatency = perfNow() - scheduledAt;
+        if (frameLatency > l.maxRenderFrameMs) {
+          l.maxRenderFrameMs = frameLatency;
+        }
+      }
     });
   }, [drawWet]);
 
@@ -922,8 +934,7 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
           kind: 'draw',
           pointerId: e.pointerId,
           lastRenderedIndex: 0,
-          lastMovePerfMs: perfNow(),
-          maxMoveGapMs: 0,
+          maxRenderFrameMs: 0,
           stroke: {
             id: newStrokeId(),
             tool,
@@ -965,10 +976,6 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
       // 2.2 S-Pen 240Hz 원시 샘플 전수 복원
       const list = coalescedEventsOf(e);
       if (l.kind === 'draw') {
-        const moveNow = perfNow();
-        const moveGap = moveNow - l.lastMovePerfMs;
-        if (moveGap > l.maxMoveGapMs) l.maxMoveGapMs = moveGap;
-        l.lastMovePerfMs = moveNow;
         for (const ce of list) {
           const p = toPage(ce);
           appendStrokePoint(l.stroke.points, [p.x, p.y, normalizePenPressure(ce.pressure, ce.pointerType)]);
@@ -1052,14 +1059,15 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
         frame.current = 0;
         cancelAnimationFrame(wetFrame.current);
         wetFrame.current = 0;
+        wetRequestedAtRef.current = 0;
         const wetCanvas = wetRef.current;
         const dryCanvas = canvasRef.current;
         // pointercancel 이 발생하더라도 사용자가 실제 입력한 획 점이 있으면 절대 폐기하지 않고 영구 보존
         if (l.stroke.points.length > 0) {
           const commitStart = perfNow();
           const reportDrawPerf = (chunkCount: number) => {
-            if (l.maxMoveGapMs >= PEN_FRAME_STALL_MS) {
-              reportPerfStall('canvas', 'pen_frame_stall', l.maxMoveGapMs, PEN_FRAME_STALL_MS, {
+            if (l.maxRenderFrameMs >= PEN_FRAME_STALL_MS) {
+              reportPerfStall('canvas', 'pen_frame_stall', l.maxRenderFrameMs, PEN_FRAME_STALL_MS, {
                 pointerType: e.pointerType || 'unknown',
                 pointCount: finalStroke.points.length,
               });

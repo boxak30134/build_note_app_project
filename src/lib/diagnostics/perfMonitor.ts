@@ -6,6 +6,7 @@ export const PEN_COMMIT_STALL_MS = 80;
 export const FILE_TREE_STALL_MS = 100;
 export const PAGE_LIST_STALL_MS = 100;
 export const THUMBNAIL_RENDER_STALL_MS = 400;
+export const THUMBNAIL_PDF_RENDER_STALL_MS = 800;
 
 export function perfNow(): number {
   if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
