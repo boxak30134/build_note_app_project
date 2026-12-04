@@ -24,6 +24,26 @@ export const THUMBNAIL_ROW_HEIGHT = 172;
 export const THUMBNAIL_JS_FALLBACK_THRESHOLD = 60;
 export const THUMBNAIL_MAX_FALLBACK_MOUNTED = 10;
 
+/** 현재 열람 중인 페이지(0-based)가 사이드바 썸네일 뷰포트 중앙에 오도록 목표 scrollTop을 계산한다. */
+export function computeThumbnailScrollTopForPage(
+  pageIndex: number,
+  totalItems: number,
+  viewportHeight: number,
+): number {
+  if (totalItems <= 0) return 0;
+  const clampedIdx = Math.max(0, Math.min(totalItems - 1, pageIndex));
+  const totalRows = Math.ceil(totalItems / THUMBNAIL_GRID_COLS);
+  const targetRow = Math.floor(clampedIdx / THUMBNAIL_GRID_COLS);
+  const itemTop = targetRow * THUMBNAIL_ROW_HEIGHT;
+  if (viewportHeight <= 0) {
+    return itemTop;
+  }
+  const totalContentHeight = totalRows * THUMBNAIL_ROW_HEIGHT;
+  const maxScrollTop = Math.max(0, totalContentHeight - viewportHeight);
+  const centered = itemTop - Math.max(0, Math.floor((viewportHeight - THUMBNAIL_ROW_HEIGHT) / 2));
+  return Math.max(0, Math.min(maxScrollTop, centered));
+}
+
 export interface PageItem {
   pageNumber: number; // 1-based (1, 2, ... N)
   templateSrc?: string;
@@ -292,6 +312,10 @@ export function PageThumbnailList({ session }: { session: NoteSession | null }) 
   const ui = session?.ui ?? storeUI;
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const alignedSessionRef = useRef<string | null>(null);
+  const lastManualScrollAtRef = useRef<number>(0);
+  const lastProgrammaticScrollAtRef = useRef<number>(0);
+  const lastProgrammaticTargetRef = useRef<number>(-1);
 
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(0);
@@ -404,8 +428,40 @@ export function PageThumbnailList({ session }: { session: NoteSession | null }) 
     return unsub;
   }, [session, scheduleVisibleThumbnails]);
 
+  // 페이지 탭 진입(마운트)·노트 전환·본문 페이지 이동 시 현재 보고 있는 페이지 위치로 사이드바 자동 스크롤
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!session || !el || totalPages <= 0) return;
+
+    const isInitialForSession = alignedSessionRef.current !== session.id;
+    const manualRecently = Date.now() - lastManualScrollAtRef.current < 1500;
+    if (!isInitialForSession && manualRecently) return;
+
+    const rowTop = Math.floor(currentIdx / THUMBNAIL_GRID_COLS) * THUMBNAIL_ROW_HEIGHT;
+    const isAlreadyVisible =
+      !isInitialForSession &&
+      viewportHeight > 0 &&
+      rowTop >= el.scrollTop &&
+      rowTop + THUMBNAIL_ROW_HEIGHT <= el.scrollTop + viewportHeight;
+    if (isAlreadyVisible) return;
+
+    const targetTop = computeThumbnailScrollTopForPage(currentIdx, totalPages, viewportHeight);
+    alignedSessionRef.current = session.id;
+    lastProgrammaticScrollAtRef.current = Date.now();
+    lastProgrammaticTargetRef.current = targetTop;
+    el.scrollTop = targetTop;
+    setScrollTop(targetTop);
+  }, [session?.id, currentIdx, totalPages, viewportHeight]);
+
   const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
-    setScrollTop(e.currentTarget.scrollTop);
+    const curTop = e.currentTarget.scrollTop;
+    const isProgrammatic =
+      Date.now() - lastProgrammaticScrollAtRef.current < 150 ||
+      Math.abs(curTop - lastProgrammaticTargetRef.current) <= 2;
+    if (!isProgrammatic) {
+      lastManualScrollAtRef.current = Date.now();
+    }
+    setScrollTop(curTop);
   }, []);
 
   if (!session) {
