@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   ChevronDown,
@@ -56,7 +56,8 @@ export function LeftSidebar() {
   const folders = useLiveQuery(() => db.folders.toArray(), []) ?? [];
   const notes = useLiveQuery(() => db.notes.toArray(), []) ?? [];
   const [query, setQuery] = useState('');
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
+  const treeScrollRef = useRef<HTMLDivElement>(null);
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
   const [menu, setMenu] = useState<Menu>(null);
   const [showTrash, setShowTrash] = useState(false);
@@ -74,13 +75,52 @@ export function LeftSidebar() {
   const activeId = useTabs((s) => s.activeTabId);
   const openTab = useTabs((s) => s.openTab);
   const activeSession = getSession(activeId) ?? null;
-  const pageItems = extractPageItems(activeSession);
+  const pageItems = useMemo(
+    () => extractPageItems(activeSession),
+    [activeSession, activeSession?.ui.pages, activeSession?.record.content],
+  );
   const totalPages = pageItems.length;
 
-  const liveFolders = folders.filter((f) => !f.deletedAt);
-  const liveNotes = notes.filter((n) => !n.deletedAt);
-  const trashedNotes = notes.filter((n) => n.deletedAt);
-  const trashedFolders = folders.filter((f) => f.deletedAt);
+  const liveFolders = useMemo(() => folders.filter((f) => !f.deletedAt), [folders]);
+  const liveNotes = useMemo(() => notes.filter((n) => !n.deletedAt), [notes]);
+  const trashedNotes = useMemo(() => notes.filter((n) => n.deletedAt), [notes]);
+  const trashedFolders = useMemo(() => folders.filter((f) => f.deletedAt), [folders]);
+
+  const { childrenByParent, notesByFolder, folderNameById } = useMemo(() => {
+    const liveIds = new Set(liveFolders.map((f) => f.id));
+    const fMap = new Map<string | null, FolderRecord[]>();
+    const nMap = new Map<string | null, NoteRecord[]>();
+    const nameMap = new Map<string, string>();
+
+    for (const f of liveFolders) {
+      nameMap.set(f.id, f.name);
+      const pid = f.parentId && liveIds.has(f.parentId) ? f.parentId : null;
+      let list = fMap.get(pid);
+      if (!list) {
+        list = [];
+        fMap.set(pid, list);
+      }
+      list.push(f);
+    }
+    for (const list of fMap.values()) {
+      list.sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+    }
+
+    for (const n of liveNotes) {
+      const fid = n.folderId && liveIds.has(n.folderId) ? n.folderId : null;
+      let list = nMap.get(fid);
+      if (!list) {
+        list = [];
+        nMap.set(fid, list);
+      }
+      list.push(n);
+    }
+    for (const list of nMap.values()) {
+      list.sort((a, b) => a.title.localeCompare(b.title, 'ko'));
+    }
+
+    return { childrenByParent: fMap, notesByFolder: nMap, folderNameById: nameMap };
+  }, [liveFolders, liveNotes]);
 
   const q = query.trim().toLowerCase();
   const matches = useMemo(
@@ -516,9 +556,9 @@ export function LeftSidebar() {
   const renderFolder = (f: FolderRecord, depth: number): React.ReactNode => {
     const key = `folder:${f.id}`;
     const isChecked = selectedKeys.has(key);
-    const open = !collapsed[f.id];
-    const childFolders = liveFolders.filter((c) => c.parentId === f.id).sort((a, b) => a.name.localeCompare(b.name, 'ko'));
-    const childNotes = liveNotes.filter((n) => n.folderId === f.id).sort((a, b) => a.title.localeCompare(b.title, 'ko'));
+    const open = Boolean(expandedFolders[f.id]);
+    const childFolders = childrenByParent.get(f.id) ?? [];
+    const childNotes = notesByFolder.get(f.id) ?? [];
     return (
       <div key={f.id}>
         <div
@@ -531,7 +571,7 @@ export function LeftSidebar() {
               return;
             }
             setSelectedFolder(selectedFolder === f.id ? null : f.id);
-            setCollapsed((c) => ({ ...c, [f.id]: open }));
+            setExpandedFolders((c) => ({ ...c, [f.id]: !open }));
           }}
           onContextMenu={(e) => {
             e.preventDefault();
@@ -554,11 +594,12 @@ export function LeftSidebar() {
             />
           )}
           <span
+            data-testid={`folder-toggle-${f.id}`}
             className="flex items-center"
             onClick={(e) => {
               if (isSelectMode) {
                 e.stopPropagation();
-                setCollapsed((c) => ({ ...c, [f.id]: open }));
+                setExpandedFolders((c) => ({ ...c, [f.id]: !open }));
               }
             }}
           >
@@ -623,8 +664,14 @@ export function LeftSidebar() {
     );
   };
 
-  const rootFolders = liveFolders.filter((f) => !f.parentId || !liveFolders.some((p) => p.id === f.parentId)).sort((a, b) => a.name.localeCompare(b.name, 'ko'));
-  const rootNotes = liveNotes.filter((n) => !n.folderId || !liveFolders.some((f) => f.id === n.folderId));
+  const rootFolders = childrenByParent.get(null) ?? [];
+  const rootNotes = notesByFolder.get(null) ?? [];
+
+  useEffect(() => {
+    if (sidebarView === 'files' && treeScrollRef.current) {
+      treeScrollRef.current.scrollTop = 0;
+    }
+  }, [sidebarView]);
 
   return (
     <aside className="flex h-full min-w-0 flex-col bg-slate-50" onClick={() => setMenu(null)}>
@@ -643,6 +690,11 @@ export function LeftSidebar() {
               noteCount: liveNotes.length,
               folderCount: liveFolders.length,
             });
+            setExpandedFolders({});
+            setSelectedFolder(null);
+            if (treeScrollRef.current) {
+              treeScrollRef.current.scrollTop = 0;
+            }
             setSidebarView('files');
           }}
         >
@@ -773,6 +825,8 @@ export function LeftSidebar() {
           </div>
 
           <div
+            ref={treeScrollRef}
+            data-testid="file-tree-scroll-container"
             className="min-h-0 flex-1 overflow-y-auto px-1 pb-2 text-sm"
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => {
@@ -784,7 +838,7 @@ export function LeftSidebar() {
             {q ? (
               <>
                 <div className="px-2 py-1 text-[11px] text-slate-400">검색 결과 {matches.length}개</div>
-                {matches.map((n) => renderNote(n, -1, liveFolders.find((f) => f.id === n.folderId)?.name ?? '최상위'))}
+                {matches.map((n) => renderNote(n, -1, (n.folderId ? folderNameById.get(n.folderId) : undefined) ?? '최상위'))}
               </>
             ) : (
               <>

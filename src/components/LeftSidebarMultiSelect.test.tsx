@@ -156,6 +156,7 @@ describe('LeftSidebar Multi-Select (파일/폴더 복수 선택 및 일괄 삭�
     expect(screen.getByTestId('checkbox-folder-folder-1')).toBeDefined();
 
     fireEvent.click(screen.getByText('대수학'));
+    fireEvent.click(screen.getByTestId('folder-toggle-folder-1'));
     await waitFor(() => {
       expect(screen.getByTestId('checkbox-note-note-1')).toBeDefined();
     });
