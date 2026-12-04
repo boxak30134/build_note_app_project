@@ -1,5 +1,6 @@
 import { Mark, mergeAttributes } from '@tiptap/core';
 import { Plugin, PluginKey, type EditorState, type Transaction } from '@tiptap/pm/state';
+import type { Mark as PMMark } from '@tiptap/pm/model';
 import type { EditorView } from '@tiptap/pm/view';
 
 export const MIN_INLINE_FONT_SIZE = 8;
@@ -15,6 +16,8 @@ export interface FontSizeImeState {
   composing: boolean;
   /** undefined: 대기 없음, null: 보통(초기화) 대기, string: 적용할 px 문자열 */
   pendingSize: string | null | undefined;
+  /** 사용자가 선택한 커서 글자 크기(px) — Enter·마크다운 변환·빈 위치 재포커스 시 유지 */
+  stickySize: string | null;
 }
 
 export const fontSizeImePluginKey = new PluginKey<FontSizeImeState>('fontSizeIme');
@@ -63,7 +66,7 @@ export function buildFontSizeTransaction(
     } else {
       tr.addMark(from, to, fontSizeType.create({ size: sizeCss }));
     }
-    return tr;
+    return attachStickyMetaIfNeeded(tr, sizeCss);
   }
 
   const baseMarks = state.storedMarks ?? $from.marks();
@@ -72,7 +75,12 @@ export function buildFontSizeTransaction(
   } else {
     tr.setStoredMarks(fontSizeType.create({ size: sizeCss }).addToSet(baseMarks));
   }
+  tr.setMeta(fontSizeImePluginKey, { stickySize: sizeCss });
   return tr;
+}
+
+function attachStickyMetaIfNeeded(tr: Transaction, sizeCss: string | null): Transaction {
+  return tr.setMeta(fontSizeImePluginKey, { stickySize: sizeCss });
 }
 
 /**
@@ -106,6 +114,17 @@ export function readCursorFontSizePx(state: EditorState): number | null {
   const marks = state.storedMarks ?? state.selection.$from.marks();
   const mark = marks.find((m) => m.type === fontSizeType);
   return parseFontSizePx(mark?.attrs?.size as string | number | null | undefined);
+}
+
+function readCursorFontSizeCss(state: EditorState): string | null {
+  const px = readCursorFontSizePx(state);
+  return px === null ? null : `${px}px`;
+}
+
+function readMarkFontSizeCss(marks: readonly PMMark[] | null | undefined, fontSizeType: PMMark['type']): string | null {
+  if (!marks) return null;
+  const found = marks.find((m) => m.type === fontSizeType);
+  return normalizeFontSizeCss(found?.attrs?.size as string | number | null | undefined);
 }
 
 const FONT_SIZE_SPAN_RE =
@@ -205,15 +224,79 @@ export const FontSizeMark = Mark.create({
       new Plugin<FontSizeImeState>({
         key: fontSizeImePluginKey,
         state: {
-          init: () => ({ composing: false, pendingSize: undefined }),
-          apply(tr, prev) {
+          init: () => ({ composing: false, pendingSize: undefined, stickySize: null }),
+          apply(tr, prev, oldState, newState) {
             const meta = tr.getMeta(fontSizeImePluginKey) as Partial<FontSizeImeState> | undefined;
-            if (!meta) return prev;
-            return {
-              composing: meta.composing !== undefined ? meta.composing : prev.composing,
-              pendingSize: 'pendingSize' in meta ? meta.pendingSize : prev.pendingSize,
-            };
+            const composing = meta?.composing !== undefined ? meta.composing : prev.composing;
+            const pendingSize =
+              meta && 'pendingSize' in meta ? meta.pendingSize : prev.pendingSize;
+
+            let stickySize = prev.stickySize;
+            if (meta && 'stickySize' in meta) {
+              stickySize = meta.stickySize ?? null;
+            } else if (tr.docChanged) {
+              if (!stickySize) {
+                const fontSizeType = oldState.schema.marks.fontSize;
+                const oldSize = fontSizeType
+                  ? readMarkFontSizeCss(oldState.storedMarks ?? oldState.selection.$from.marks(), fontSizeType)
+                  : null;
+                const { $from, empty } = newState.selection;
+                const isNewEmptyOrBreak =
+                  empty &&
+                  ($from.parent.textContent.length === 0 ||
+                    $from.nodeBefore?.type.name === 'hardBreak');
+                if (oldSize && isNewEmptyOrBreak) {
+                  stickySize = oldSize;
+                }
+              }
+            } else if (tr.selectionSet && newState.selection.empty) {
+              const { $from } = newState.selection;
+              const movedToOtherPos = !newState.selection.eq(oldState.selection);
+              // 텍스트가 있는 다른 위치로 사용자가 커서를 직접 이동하면 sticky 해제 (해당 텍스트 크기 표시)
+              if (movedToOtherPos && $from.parent.textContent.length > 0) {
+                stickySize = null;
+              }
+            } else if (!newState.selection.empty && tr.selectionSet) {
+              stickySize = null;
+            }
+
+            return { composing, pendingSize, stickySize };
           },
+        },
+        appendTransaction(transactions, _oldState, newState) {
+          const fontSizeType = newState.schema.marks.fontSize;
+          if (!fontSizeType) return null;
+
+          const pluginState = fontSizeImePluginKey.getState(newState);
+          if (!pluginState || pluginState.composing) return null;
+
+          // 명시적 초기화('보통')가 방금 실행된 경우 복원하지 않음
+          const hasExplicitMeta = transactions.some((tr) => {
+            const m = tr.getMeta(fontSizeImePluginKey) as Partial<FontSizeImeState> | undefined;
+            return Boolean(m && 'stickySize' in m);
+          });
+          if (hasExplicitMeta) return null;
+
+          const stickySize = pluginState.stickySize;
+          if (!stickySize || !newState.selection.empty) return null;
+
+          const curSize = readCursorFontSizeCss(newState);
+          if (curSize === stickySize) return null;
+
+          const anyDocChanged = transactions.some((tr) => tr.docChanged);
+          const { $from } = newState.selection;
+          const isEmptyBlockOrBreak =
+            $from.parent.textContent.length === 0 || $from.nodeBefore?.type.name === 'hardBreak';
+          const anySelectionSet = transactions.some((tr) => tr.selectionSet);
+
+          // 문서 편집(Enter·마크다운 변환·삭제 등) 또는 빈 줄 재선택/포커스로 storedMarks가 소실된 경우 복원
+          if (anyDocChanged || (anySelectionSet && isEmptyBlockOrBreak)) {
+            const baseMarks = newState.storedMarks ?? $from.marks();
+            const restored = fontSizeType.create({ size: stickySize }).addToSet(baseMarks);
+            return newState.tr.setStoredMarks(restored).setMeta('addToHistory', false);
+          }
+
+          return null;
         },
         props: {
           handleDOMEvents: {

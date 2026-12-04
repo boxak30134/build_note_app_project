@@ -7,6 +7,7 @@ import { Toolbar } from '../src/components/Toolbar';
 import { useSettings } from '../src/store/settingsStore';
 import { useTabs } from '../src/store/tabsStore';
 import { markdownToJson, jsonToMarkdown } from '../src/editor/extensions';
+import { evaluateMarkdownIme } from '../src/editor/extensions/tabletMarkdownImeFix';
 import type { NoteRecord } from '../src/storage/db';
 
 vi.mock('../src/search/searchClient', () => ({
@@ -223,5 +224,91 @@ describe('커서 위치 인라인 글자 크기 적용 · 툴바 동기화 · IM
       const closes = (line.match(/<\/span>/g) ?? []).length;
       expect(opens).toBe(closes);
     }
+  });
+
+  it('Case 8: 글자 크기(24px) 변경 후 텍스트 입력 → Enter 새 문단 이동 후에도 변경한 글자 크기가 그대로 유지된다', () => {
+    const record = createMockRecord('cursor-fs-8', '테스트', '<p></p>');
+    session = new NoteSession(record);
+    session.editor.commands.setTextSelection(1);
+
+    session.applyFontSize(24);
+    expect(session.getCursorFontSize()).toBe(24);
+
+    typeAtCursor(session, '첫째줄');
+
+    // 문단 끝에서 Enter(splitBlock) 2회 실행 -> 새 빈 문단으로 내려가도 24px 유지
+    act(() => {
+      session!.editor.commands.splitBlock();
+      session!.editor.commands.splitBlock();
+    });
+    expect(session.getCursorFontSize()).toBe(24);
+
+    typeAtCursor(session, '셋째줄');
+    const md = session.editor.getMarkdown();
+    expect(md).toContain('<span style="font-size: 24px;">첫째줄</span>');
+    expect(md).toContain('<span style="font-size: 24px;">셋째줄</span>');
+
+    // 보통(초기화) 실행 후 Enter 시에는 기본 크기로 유지됨
+    session.resetFontSize();
+    expect(session.getCursorFontSize()).toBeNull();
+    act(() => {
+      session!.editor.commands.splitBlock();
+    });
+    expect(session.getCursorFontSize()).toBeNull();
+  });
+
+  it('Case 9: 글자 크기(24px) 입력 끝에서 Shift+Enter(HardBreak) 후 입력해도 24px가 유지된다', () => {
+    const record = createMockRecord('cursor-fs-9', '테스트', '<p></p>');
+    session = new NoteSession(record);
+    session.editor.commands.setTextSelection(1);
+
+    session.applyFontSize(24);
+    typeAtCursor(session, '윗줄');
+
+    act(() => {
+      session!.editor.commands.setHardBreak();
+    });
+    expect(session.getCursorFontSize()).toBe(24);
+
+    typeAtCursor(session, '아랫줄');
+    const html = session.editor.getHTML();
+    expect(html).toContain('윗줄');
+    expect(html).toContain('아랫줄');
+    expect(session.getCursorFontSize()).toBe(24);
+  });
+
+  it('Case 10: 24px 상태에서 마크다운 문법(- , # , **강조** ) 변환 시에도 글자 크기가 소실되지 않는다', () => {
+    const record = createMockRecord('cursor-fs-10', '테스트', '<p></p>');
+    session = new NoteSession(record);
+    session.editor.commands.setTextSelection(1);
+
+    // 1) 24px 설정 후 "- " 입력 -> 글머리 목록 변환 후에도 24px 유지
+    session.applyFontSize(24);
+    typeAtCursor(session, '- ');
+    act(() => {
+      evaluateMarkdownIme(session!.editor.view, true);
+    });
+    expect(session.getCursorFontSize()).toBe(24);
+
+    // 2) "**강조** " 입력 -> bold 변환 시 24px 마크 보존 및 뒤이은 storedMarks 24px 유지
+    typeAtCursor(session, '**강조** ');
+    act(() => {
+      evaluateMarkdownIme(session!.editor.view, true);
+    });
+    expect(session.getCursorFontSize()).toBe(24);
+
+    typeAtCursor(session, '일반');
+    const md = session.editor.getMarkdown();
+    expect(md).toContain('- <span style="font-size: 24px;">**강조** 일반</span>');
+
+    // 3) 새 문단에서 "# " 제목 변환 시에도 24px 유지
+    act(() => {
+      session!.editor.commands.splitBlock();
+    });
+    typeAtCursor(session, '# ');
+    act(() => {
+      evaluateMarkdownIme(session!.editor.view, true);
+    });
+    expect(session.getCursorFontSize()).toBe(24);
   });
 });
