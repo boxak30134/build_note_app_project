@@ -36,12 +36,18 @@ import {
   type PalmRejectionState,
 } from '../core/android/androidDeployment';
 import { isPointerInsidePageCanvasSurface } from '../core/input/gestureRouting';
+import {
+  PEN_COMMIT_STALL_MS,
+  PEN_FRAME_STALL_MS,
+  perfNow,
+  reportPerfStall,
+} from '../lib/diagnostics/perfMonitor';
 
 const LONG_PRESS_MS = 500;
 const LONG_PRESS_RADIUS = 5;
 
 type Live =
-  | { kind: 'draw'; pointerId: number; stroke: Stroke; lastRenderedIndex: number }
+  | { kind: 'draw'; pointerId: number; stroke: Stroke; lastRenderedIndex: number; lastMovePerfMs: number; maxMoveGapMs: number }
   | { kind: 'erase'; pointerId: number; commandId?: string; trail: Point[] }
   | { kind: 'lasso'; pointerId: number; poly: Point[]; closedPoly: Point[] | null }
   | {
@@ -916,6 +922,8 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
           kind: 'draw',
           pointerId: e.pointerId,
           lastRenderedIndex: 0,
+          lastMovePerfMs: perfNow(),
+          maxMoveGapMs: 0,
           stroke: {
             id: newStrokeId(),
             tool,
@@ -957,6 +965,10 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
       // 2.2 S-Pen 240Hz 원시 샘플 전수 복원
       const list = coalescedEventsOf(e);
       if (l.kind === 'draw') {
+        const moveNow = perfNow();
+        const moveGap = moveNow - l.lastMovePerfMs;
+        if (moveGap > l.maxMoveGapMs) l.maxMoveGapMs = moveGap;
+        l.lastMovePerfMs = moveNow;
         for (const ce of list) {
           const p = toPage(ce);
           appendStrokePoint(l.stroke.points, [p.x, p.y, normalizePenPressure(ce.pressure, ce.pointerType)]);
@@ -1044,6 +1056,23 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
         const dryCanvas = canvasRef.current;
         // pointercancel 이 발생하더라도 사용자가 실제 입력한 획 점이 있으면 절대 폐기하지 않고 영구 보존
         if (l.stroke.points.length > 0) {
+          const commitStart = perfNow();
+          const reportDrawPerf = (chunkCount: number) => {
+            if (l.maxMoveGapMs >= PEN_FRAME_STALL_MS) {
+              reportPerfStall('canvas', 'pen_frame_stall', l.maxMoveGapMs, PEN_FRAME_STALL_MS, {
+                pointerType: e.pointerType || 'unknown',
+                pointCount: finalStroke.points.length,
+              });
+            }
+            const commitMs = perfNow() - commitStart;
+            if (commitMs >= PEN_COMMIT_STALL_MS) {
+              reportPerfStall('canvas', 'pen_commit_stall', commitMs, PEN_COMMIT_STALL_MS, {
+                pointerType: e.pointerType || 'unknown',
+                pointCount: finalStroke.points.length,
+                chunkCount,
+              });
+            }
+          };
           let finalStroke = l.stroke;
           let straightened = false;
           const currentSettings = useSettings.getState();
@@ -1068,6 +1097,7 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
               prepare(wetCanvas, true);
             }
             draw();
+            reportDrawPerf(1);
             return;
           }
 
@@ -1154,6 +1184,7 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
           }
           session.strokes.addStroke(finalStroke);
           updateChunkCount();
+          reportDrawPerf(endChunk - startChunk + 1);
         } else if (wetCanvas) {
           wetCanvas.style.opacity = '1';
           wetCanvas.style.mixBlendMode = '';
