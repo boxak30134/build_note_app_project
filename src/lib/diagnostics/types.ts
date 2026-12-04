@@ -18,12 +18,6 @@ export interface DiagLogEntry {
   syncedToRemote: boolean;
 }
 
-export interface GitHubDiagConfig {
-  owner: string;
-  repo: string;
-  pat: string;
-}
-
 export interface ExportDiagResult {
   ok: boolean;
   exportedCount: number;

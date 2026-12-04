@@ -10,12 +10,11 @@ import {
   maskSensitiveData,
 } from '../src/lib/diagnostics/diagLogger';
 import {
-  clearGitHubDiagConfig,
+  DIAGNOSTICS_FEEDBACK_API,
   exportDiagLogsToGitHub,
-  GITHUB_DIAG_CONFIG_KEY,
-  loadGitHubDiagConfig,
-  saveGitHubDiagConfig,
+  TARGET_DIAG_REPOSITORY,
 } from '../src/lib/diagnostics/githubExporter';
+import feedbackHandler, { type VercelLikeResponse } from '../api/feedback';
 import { DiagnosticsSettingsSection } from '../src/components/settings/DiagnosticsSettingsSection';
 import {
   FILE_TREE_STALL_MS,
@@ -121,70 +120,114 @@ describe('EduInk Studio 진단 로거 & BYOK GitHub Issues 모듈', () => {
     expect(maskSensitiveData('Bearer ghp_abc123')).toBe('Bearer [REDACTED_TOKEN]');
   });
 
-  it('4. BYOK GitHub 설정은 localStorage의 eduink_github_diag_config 키에만 저장·로드·삭제된다', () => {
-    saveGitHubDiagConfig({
-      owner: ' boxak30134 ',
-      repo: ' build_note_app_project ',
-      pat: ' github_pat_example_12345 ',
-    });
+  it('4. api/feedback 핸들러가 kind=diagnostics 요청 시 GITHUB_FEEDBACK_TOKEN으로 boxak30134/build_note_app_project에 Issue를 생성한다', async () => {
+    const prevToken = process.env.GITHUB_FEEDBACK_TOKEN;
+    process.env.GITHUB_FEEDBACK_TOKEN = 'ghp_server_pat_test';
+    try {
+      const ghFetch = vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            number: 105,
+            html_url: 'https://github.com/boxak30134/build_note_app_project/issues/105',
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+      vi.stubGlobal('fetch', ghFetch);
 
-    const raw = localStorage.getItem(GITHUB_DIAG_CONFIG_KEY);
-    expect(raw).not.toBeNull();
-    expect(loadGitHubDiagConfig()).toEqual({
-      owner: 'boxak30134',
-      repo: 'build_note_app_project',
-      pat: 'github_pat_example_12345',
-    });
+      const state: { statusCode: number; body: unknown } = { statusCode: 200, body: null };
+      const res: VercelLikeResponse = {
+        status(code) {
+          state.statusCode = code;
+          return res;
+        },
+        json(data) {
+          state.body = data;
+        },
+      };
 
-    clearGitHubDiagConfig();
-    expect(loadGitHubDiagConfig()).toBeNull();
+      await feedbackHandler(
+        {
+          method: 'POST',
+          body: {
+            kind: 'diagnostics',
+            title: '[Diag] PDF stall (1건)',
+            body: '## EduInk Studio 자동 진단 리포트\n- **수집 항목**: 1건',
+            labels: ['bug', 'diagnostics', 'injected-bad-label'],
+          },
+        },
+        res,
+      );
+
+      expect(state.statusCode).toBe(201);
+      expect(state.body).toEqual({
+        ok: true,
+        issueNumber: 105,
+        issueUrl: 'https://github.com/boxak30134/build_note_app_project/issues/105',
+      });
+      expect(ghFetch).toHaveBeenCalledTimes(1);
+      const [ghUrl, ghInit] = ghFetch.mock.calls[0] as [string, RequestInit];
+      expect(ghUrl).toBe('https://api.github.com/repos/boxak30134/build_note_app_project/issues');
+      const ghHeaders = ghInit.headers as Record<string, string>;
+      expect(ghHeaders.Authorization).toBe('Bearer ghp_server_pat_test');
+      const ghPayload = JSON.parse(String(ghInit.body)) as { labels: string[] };
+      expect(ghPayload.labels).toEqual(['diagnostics', 'bug']);
+    } finally {
+      if (prevToken === undefined) delete process.env.GITHUB_FEEDBACK_TOKEN;
+      else process.env.GITHUB_FEEDBACK_TOKEN = prevToken;
+    }
   });
 
-  it('5. GitHub REST API 규격(엔드포인트·헤더)으로 Issue를 생성하고 성공 시에만 syncedToRemote를 true로 갱신한다', async () => {
+  it('5. exportDiagLogsToGitHub가 /api/feedback으로 전송하고 성공 시에만 syncedToRemote를 true로 갱신한다', async () => {
     const logger = createDiagLogger('test_diag_logs_export');
     const e1 = logger.captureError('runtime', new Error('Sync failure E_NET'), { status: 503 }, 1_700_000_000_000);
-    saveGitHubDiagConfig({ owner: 'boxak30134', repo: 'eduink-test', pat: 'github_pat_test_999' });
 
     // 1차 시도: 서버 오류(500) -> syncedToRemote는 false 유지
     const failFetch = vi.fn().mockResolvedValue({
       ok: false,
       status: 500,
-      json: async () => ({ message: 'Internal error' }),
+      headers: { get: () => 'application/json' },
+      json: async () => ({ error: '서버 오류' }),
     });
     const failRes = await exportDiagLogsToGitHub({ logger, fetchImpl: failFetch as unknown as typeof fetch });
     expect(failRes.ok).toBe(false);
     expect(logger.getPendingEntries()).toHaveLength(1);
     expect(logger.getEntries()[0].syncedToRemote).toBe(false);
 
-    // 2차 시도: 성공(201) -> 헤더/엔드포인트 검증 및 syncedToRemote = true 전환
+    // 2차 시도: 성공(201) -> /api/feedback 페이로드 검증 및 syncedToRemote = true 전환
     const okFetch = vi.fn().mockResolvedValue({
       ok: true,
       status: 201,
-      json: async () => ({ number: 77, html_url: 'https://github.com/boxak30134/eduink-test/issues/77' }),
+      headers: { get: () => 'application/json' },
+      json: async () => ({
+        ok: true,
+        issueNumber: 77,
+        issueUrl: 'https://github.com/boxak30134/build_note_app_project/issues/77',
+      }),
     });
     const okRes = await exportDiagLogsToGitHub({ logger, fetchImpl: okFetch as unknown as typeof fetch });
     expect(okRes).toEqual({
       ok: true,
       exportedCount: 1,
       issueNumber: 77,
-      issueUrl: 'https://github.com/boxak30134/eduink-test/issues/77',
+      issueUrl: 'https://github.com/boxak30134/build_note_app_project/issues/77',
     });
 
     expect(okFetch).toHaveBeenCalledTimes(1);
     const [url, init] = okFetch.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe('https://api.github.com/repos/boxak30134/eduink-test/issues');
+    expect(url).toBe(DIAGNOSTICS_FEEDBACK_API);
     expect(init.method).toBe('POST');
-    expect(init.headers).toEqual({
-      Accept: 'application/vnd.github+json',
-      Authorization: 'Bearer github_pat_test_999',
-      'X-GitHub-Api-Version': '2022-11-28',
-      'Content-Type': 'application/json',
-    });
 
-    const parsedBody = JSON.parse(String(init.body)) as { title: string; body: string; labels: string[] };
+    const parsedBody = JSON.parse(String(init.body)) as {
+      kind: string;
+      title: string;
+      body: string;
+      labels: string[];
+    };
+    expect(parsedBody.kind).toBe('diagnostics');
     expect(parsedBody.title).toContain('[Diag]');
     expect(parsedBody.body).toContain('Sync failure E_NET');
-    expect(parsedBody.body).not.toContain('github_pat_test_999');
+    expect(parsedBody.labels).toEqual(['bug', 'diagnostics']);
 
     expect(logger.getEntries().find((x) => x.id === e1.id)?.syncedToRemote).toBe(true);
     expect(logger.getPendingEntries()).toHaveLength(0);
@@ -199,7 +242,6 @@ describe('EduInk Studio 진단 로거 & BYOK GitHub Issues 모듈', () => {
   it('6. isSubmitting 잠금으로 전송 중 중복 호출을 차단한다', async () => {
     const logger = createDiagLogger('test_diag_logs_lock');
     logger.captureError('render', new Error('Concurrent lock test'), undefined, 1_700_000_000_000);
-    const config = { owner: 'boxak30134', repo: 'eduink-test', pat: 'github_pat_lock' };
 
     let resolveFetch!: (val: unknown) => void;
     const pendingPromise = new Promise((resolve) => {
@@ -207,8 +249,8 @@ describe('EduInk Studio 진단 로거 & BYOK GitHub Issues 모듈', () => {
     });
     const slowFetch = vi.fn().mockReturnValue(pendingPromise);
 
-    const p1 = exportDiagLogsToGitHub({ config, logger, fetchImpl: slowFetch as unknown as typeof fetch });
-    const p2 = exportDiagLogsToGitHub({ config, logger, fetchImpl: slowFetch as unknown as typeof fetch });
+    const p1 = exportDiagLogsToGitHub({ logger, fetchImpl: slowFetch as unknown as typeof fetch });
+    const p2 = exportDiagLogsToGitHub({ logger, fetchImpl: slowFetch as unknown as typeof fetch });
 
     const r2 = await p2;
     expect(r2.ok).toBe(false);
@@ -218,7 +260,12 @@ describe('EduInk Studio 진단 로거 & BYOK GitHub Issues 모듈', () => {
     resolveFetch({
       ok: true,
       status: 201,
-      json: async () => ({ number: 88, html_url: 'https://github.com/boxak30134/eduink-test/issues/88' }),
+      headers: { get: () => 'application/json' },
+      json: async () => ({
+        ok: true,
+        issueNumber: 88,
+        issueUrl: 'https://github.com/boxak30134/build_note_app_project/issues/88',
+      }),
     });
 
     const r1 = await p1;
@@ -226,30 +273,28 @@ describe('EduInk Studio 진단 로거 & BYOK GitHub Issues 모듈', () => {
     expect(r1.issueNumber).toBe(88);
   });
 
-  it('7. DiagnosticsSettingsSection UI가 설정을 저장하고 Issue 전송 시 대기 건수를 0으로 갱신한다', async () => {
+  it('7. DiagnosticsSettingsSection UI는 PAT/저장소 입력 없이 1클릭으로 개발자 저장소에 Issue를 전송하고 대기 건수를 0으로 갱신한다', async () => {
     diagLogger.captureError('app', new Error('UI export test failure'));
 
     const mockFetch = vi.fn().mockResolvedValue({
       ok: true,
       status: 201,
-      json: async () => ({ number: 91, html_url: 'https://github.com/boxak30134/repo/issues/91' }),
+      headers: { get: () => 'application/json' },
+      json: async () => ({
+        ok: true,
+        issueNumber: 91,
+        issueUrl: 'https://github.com/boxak30134/build_note_app_project/issues/91',
+      }),
     });
     vi.stubGlobal('fetch', mockFetch);
 
     render(createElement(DiagnosticsSettingsSection));
 
+    expect(screen.queryByTestId('diag-github-owner-input')).toBeNull();
+    expect(screen.queryByTestId('diag-github-repo-input')).toBeNull();
+    expect(screen.queryByTestId('diag-github-pat-input')).toBeNull();
+    expect(screen.getByTestId('diagnostics-settings-section').textContent).toContain(TARGET_DIAG_REPOSITORY);
     expect(screen.getByTestId('diag-log-counts').textContent).toContain('대기 1 / 1');
-
-    fireEvent.change(screen.getByTestId('diag-github-owner-input'), { target: { value: 'boxak30134' } });
-    fireEvent.change(screen.getByTestId('diag-github-repo-input'), { target: { value: 'repo' } });
-    fireEvent.change(screen.getByTestId('diag-github-pat-input'), { target: { value: 'github_pat_ui_test' } });
-    fireEvent.click(screen.getByTestId('diag-save-config-btn'));
-
-    expect(loadGitHubDiagConfig()).toEqual({
-      owner: 'boxak30134',
-      repo: 'repo',
-      pat: 'github_pat_ui_test',
-    });
 
     await act(async () => {
       fireEvent.click(screen.getByTestId('diag-export-btn'));
@@ -259,6 +304,7 @@ describe('EduInk Studio 진단 로거 & BYOK GitHub Issues 모듈', () => {
       expect(screen.getByTestId('diag-log-counts').textContent).toContain('대기 0 / 1');
     });
     expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch.mock.calls[0][0]).toBe('/api/feedback');
     expect(screen.getByText(/Issue #91 열기/)).toBeTruthy();
   });
 
