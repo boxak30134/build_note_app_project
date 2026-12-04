@@ -356,14 +356,16 @@ function LoadedWorkspace({
   }, [session]);
 
   useEffect(() => {
-    session.editor.setEditable(!ui.readOnly);
-  }, [ui.readOnly, session]);
-
-  useEffect(() => {
-    if (settings.tool !== 'none') {
-      session.blurEditor?.();
+    if (typeof session.syncEditorEditability === 'function') {
+      session.syncEditorEditability(ui.readOnly);
+    } else {
+      const canEdit = !ui.readOnly && settings.tool === 'none';
+      session.editor.setEditable(canEdit);
+      if (!canEdit) {
+        session.blurEditor?.();
+      }
     }
-  }, [settings.tool, session]);
+  }, [ui.readOnly, settings.tool, session]);
 
   // 터치 제스처: 두 손가락 핀치(확대/축소) 터치 무브먼트 및 1손가락 패닝(+관성) 스크롤 (Pull-up 자동 생성 제거됨)
   useEffect(() => {
