@@ -20,9 +20,15 @@ import {
   FILE_TREE_STALL_MS,
   PAGE_LIST_STALL_MS,
   PEN_FRAME_STALL_MS,
+  THUMBNAIL_PDF_RENDER_STALL_MS,
   measureNextPaint,
   reportPerfStall,
 } from '../src/lib/diagnostics/perfMonitor';
+import {
+  THUMBNAIL_STROKE_YIELD_BATCH,
+  ThumbnailPipeline,
+} from '../src/core/page/thumbnailPipeline';
+import type { Stroke } from '../src/core/strokes/StrokeStore';
 
 describe('EduInk Studio 진단 로거 & BYOK GitHub Issues 모듈', () => {
   beforeEach(() => {
@@ -365,6 +371,97 @@ describe('EduInk Studio 진단 로거 & BYOK GitHub Issues 모듈', () => {
       durationMs: 180,
       thresholdMs: PAGE_LIST_STALL_MS,
       totalPages: 250,
+    });
+  });
+
+  it('10. PDF 썸네일 임계값(800ms) 및 다중 획(80획 단위) 양보·필기 중 일시정지/재개가 정상 동작한다', async () => {
+    const logger = createDiagLogger('test_diag_pdf_thresh');
+
+    // PDF 페이지 455ms는 THUMBNAIL_PDF_RENDER_STALL_MS(800ms) 미만이므로 정상 미기록
+    expect(
+      reportPerfStall('pdf', 'thumbnail_render_stall', 455, THUMBNAIL_PDF_RENDER_STALL_MS, { pageNumber: 1, hasPdf: true }, logger),
+    ).toBeNull();
+    // 850ms는 초과이므로 기록
+    expect(
+      reportPerfStall('pdf', 'thumbnail_render_stall', 850, THUMBNAIL_PDF_RENDER_STALL_MS, { pageNumber: 13, hasPdf: true }, logger),
+    ).not.toBeNull();
+
+    // ThumbnailPipeline 170획(80획 배치 2회 양보) 렌더 도중 paused 전환 시 조기 중단·재큐잉 검증
+    const pipeline = new ThumbnailPipeline();
+    const strokes: Stroke[] = Array.from({ length: THUMBNAIL_STROKE_YIELD_BATCH * 2 + 10 }, (_, idx) => ({
+      id: `s-${idx}`,
+      tool: 'pencil',
+      color: '#000000',
+      size: 2,
+      points: [
+        [10, 10 + idx, 0.5],
+        [30, 12 + idx, 0.5],
+      ],
+    }));
+
+    const mockCtx = {
+      save: vi.fn(),
+      restore: vi.fn(),
+      scale: vi.fn(),
+      setTransform: vi.fn(),
+      clearRect: vi.fn(),
+      fillRect: vi.fn(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      quadraticCurveTo: vi.fn(),
+      arc: vi.fn(),
+      closePath: vi.fn(),
+      fill: vi.fn(),
+      stroke: vi.fn(),
+      drawImage: vi.fn(),
+      fillStyle: '#ffffff',
+      strokeStyle: '#000000',
+      lineWidth: 1,
+      globalAlpha: 1,
+    } as unknown as CanvasRenderingContext2D;
+
+    const origCreate = document.createElement.bind(document);
+    let drawCount = 0;
+    vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+      if (tag === 'canvas') {
+        const c = origCreate('canvas') as HTMLCanvasElement;
+        c.getContext = (() => mockCtx) as unknown as typeof c.getContext;
+        c.toBlob = ((cb: BlobCallback) => cb(new Blob(['webp'], { type: 'image/webp' }))) as unknown as typeof c.toBlob;
+        return c;
+      }
+      return origCreate(tag);
+    }) as typeof document.createElement);
+    vi.stubGlobal('URL', {
+      createObjectURL: () => 'blob:mock-thumb-url',
+      revokeObjectURL: vi.fn(),
+    });
+
+    // 첫 번째 양보 타이밍에 S-Pen 필기 시작(setPaused(true)) 시뮬레이션
+    mockCtx.fill = vi.fn(() => {
+      drawCount += 1;
+      if (drawCount === THUMBNAIL_STROKE_YIELD_BATCH) {
+        pipeline.setPaused(true);
+      }
+    });
+
+    pipeline.enqueueVisiblePages([
+      {
+        noteId: 'note-heavy',
+        pageNumber: 1,
+        getStrokesForPage: () => strokes,
+      },
+    ]);
+
+    // 첫 배치 후 pause로 중단되어 아직 캐시가 완료되지 않고 큐에 재적재되어야 함
+    await new Promise((r) => setTimeout(r, 30));
+    expect(pipeline.getCachedUrl('note-heavy', 1)).toBeUndefined();
+    expect(pipeline.getQueueLength()).toBe(1);
+
+    // 필기 종료 후 재개(setPaused(false))하면 나머지 썸네일 렌더링 완료
+    pipeline.setPaused(false);
+    await waitFor(() => {
+      expect(pipeline.getCachedUrl('note-heavy', 1)).toBe('blob:mock-thumb-url');
     });
   });
 });
