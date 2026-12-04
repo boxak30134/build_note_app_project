@@ -1,9 +1,9 @@
 import { diagLogger, maskSensitiveData, type DiagLogger } from './diagLogger';
-import type { DiagLogEntry, ExportDiagResult, GitHubDiagConfig } from './types';
+import type { DiagLogEntry, ExportDiagResult } from './types';
 
-export const GITHUB_DIAG_CONFIG_KEY = 'eduink_github_diag_config';
+export const DIAGNOSTICS_FEEDBACK_API = '/api/feedback';
+export const TARGET_DIAG_REPOSITORY = 'boxak30134/build_note_app_project';
 
-const GITHUB_IDENTIFIER_RE = /^[A-Za-z0-9._-]+$/;
 const MAX_ISSUE_BODY_CHARS = 45_000;
 
 let isSubmitting = false;
@@ -28,50 +28,6 @@ export function subscribeDiagSubmitting(listener: () => void): () => void {
   return () => {
     submittingListeners.delete(listener);
   };
-}
-
-export function isValidGitHubIdentifier(value: string): boolean {
-  const trimmed = value.trim();
-  return trimmed.length > 0 && trimmed.length <= 100 && GITHUB_IDENTIFIER_RE.test(trimmed);
-}
-
-export function loadGitHubDiagConfig(): GitHubDiagConfig | null {
-  try {
-    if (typeof localStorage === 'undefined') return null;
-    const raw = localStorage.getItem(GITHUB_DIAG_CONFIG_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<GitHubDiagConfig> | null;
-    if (!parsed || typeof parsed !== 'object') return null;
-    return {
-      owner: typeof parsed.owner === 'string' ? parsed.owner.trim() : '',
-      repo: typeof parsed.repo === 'string' ? parsed.repo.trim() : '',
-      pat: typeof parsed.pat === 'string' ? parsed.pat.trim() : '',
-    };
-  } catch {
-    return null;
-  }
-}
-
-export function saveGitHubDiagConfig(config: GitHubDiagConfig): GitHubDiagConfig {
-  const normalized: GitHubDiagConfig = {
-    owner: config.owner.trim(),
-    repo: config.repo.trim(),
-    pat: config.pat.trim(),
-  };
-  if (typeof localStorage !== 'undefined') {
-    localStorage.setItem(GITHUB_DIAG_CONFIG_KEY, JSON.stringify(normalized));
-  }
-  return normalized;
-}
-
-export function clearGitHubDiagConfig(): void {
-  try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.removeItem(GITHUB_DIAG_CONFIG_KEY);
-    }
-  } catch {
-    // 무시
-  }
 }
 
 function collectSafeEnvSummary(): {
@@ -161,28 +117,15 @@ export function buildDiagIssuePayload(entries: DiagLogEntry[]): {
   };
 }
 
-function formatGitHubError(status: number, apiMsg?: string): string {
-  const safeMsg = apiMsg ? maskSensitiveData(apiMsg) : '';
-  if (status === 401) {
-    return 'GitHub 인증에 실패했습니다(401). Fine-grained PAT가 유효한지 확인하세요.';
-  }
-  if (status === 403) {
-    return 'GitHub 권한이 부족하거나 요청 한도를 초과했습니다(403). PAT의 Issues (Read and write) 권한을 확인하세요.';
-  }
-  if (status === 404) {
-    return '대상 GitHub 저장소(owner/repo)를 찾을 수 없거나 접근 권한이 없습니다(404).';
-  }
-  return safeMsg
-    ? `GitHub Issue 등록 실패 (HTTP ${status}): ${safeMsg}`
-    : `GitHub Issue 등록에 실패했습니다 (HTTP ${status}).`;
-}
-
 export interface ExportDiagOptions {
-  config?: GitHubDiagConfig | null;
   logger?: DiagLogger;
   fetchImpl?: typeof fetch;
 }
 
+/**
+ * 피드백 보내기(`/api/feedback`)와 동일하게 서버의 GITHUB_FEEDBACK_TOKEN을 통해
+ * 개발자 저장소(boxak30134/build_note_app_project)에 마스킹된 진단 Issue를 등록한다.
+ */
 export async function exportDiagLogsToGitHub(
   options?: ExportDiagOptions,
 ): Promise<ExportDiagResult> {
@@ -191,27 +134,6 @@ export async function exportDiagLogsToGitHub(
       ok: false,
       exportedCount: 0,
       error: '이미 진단 리포트를 전송 중입니다.',
-    };
-  }
-
-  const config = options?.config ?? loadGitHubDiagConfig();
-  const owner = config?.owner?.trim() ?? '';
-  const repo = config?.repo?.trim() ?? '';
-  const pat = config?.pat?.trim() ?? '';
-
-  if (!owner || !repo || !pat) {
-    return {
-      ok: false,
-      exportedCount: 0,
-      error: 'GitHub Owner, Repository, Fine-grained PAT를 모두 설정해 주세요.',
-    };
-  }
-
-  if (!isValidGitHubIdentifier(owner) || !isValidGitHubIdentifier(repo)) {
-    return {
-      ok: false,
-      exportedCount: 0,
-      error: '유효하지 않은 GitHub Owner 또는 Repository 형식입니다.',
     };
   }
 
@@ -238,42 +160,49 @@ export async function exportDiagLogsToGitHub(
   notifySubmitting();
 
   try {
-    const endpoint = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues`;
     const payload = buildDiagIssuePayload(pending);
 
-    const res = await fetchFn(endpoint, {
+    const res = await fetchFn(DIAGNOSTICS_FEEDBACK_API, {
       method: 'POST',
       headers: {
-        Accept: 'application/vnd.github+json',
-        Authorization: `Bearer ${pat}`,
-        'X-GitHub-Api-Version': '2022-11-28',
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({
+        kind: 'diagnostics',
+        title: payload.title,
+        body: payload.body,
+        labels: payload.labels,
+      }),
     });
 
-    const bodyData = (await res.json().catch(() => ({}))) as {
-      number?: number;
-      html_url?: string;
-      message?: string;
-    };
+    const contentType = res.headers?.get?.('content-type') ?? '';
+    const bodyData = contentType.includes('application/json') || typeof res.json === 'function'
+      ? ((await res.json().catch(() => ({}))) as {
+          error?: string;
+          issueNumber?: number | null;
+          issueUrl?: string | null;
+        })
+      : {};
 
     if (!res.ok) {
+      const safeErr = bodyData?.error
+        ? maskSensitiveData(bodyData.error)
+        : `진단 리포트 전송에 실패했습니다. (HTTP ${res.status})`;
       return {
         ok: false,
         exportedCount: 0,
-        error: formatGitHubError(res.status, bodyData?.message),
+        error: safeErr,
       };
     }
 
-    // API 호출 성공 시에만 해당 로그들의 syncedToRemote를 true로 업데이트
+    // 서버 Issue 등록 성공 시에만 해당 로그들의 syncedToRemote를 true로 업데이트
     logger.markSynced(pending.map((entry) => entry.id));
 
     return {
       ok: true,
       exportedCount: pending.length,
-      issueNumber: typeof bodyData.number === 'number' ? bodyData.number : undefined,
-      issueUrl: typeof bodyData.html_url === 'string' ? bodyData.html_url : undefined,
+      issueNumber: typeof bodyData.issueNumber === 'number' ? bodyData.issueNumber : undefined,
+      issueUrl: typeof bodyData.issueUrl === 'string' ? bodyData.issueUrl : undefined,
     };
   } catch (err) {
     const rawMsg = err instanceof Error ? err.message : '네트워크 오류';

@@ -9,9 +9,12 @@ export interface FeedbackEnvInfo {
 }
 
 export interface FeedbackRequestBody {
+  kind?: 'feedback' | 'diagnostics';
   category?: string;
   title?: string;
   description?: string;
+  body?: string;
+  labels?: string[];
   author?: string;
   envInfo?: FeedbackEnvInfo;
 }
@@ -54,11 +57,31 @@ function sanitizeInline(value: string, maxLen: number): string {
   return value.replace(/\r\n/g, '\n').trim().slice(0, maxLen);
 }
 
+const VALID_DIAG_LABELS = new Set(['bug', 'diagnostics', 'feedback', 'enhancement']);
+
 export function buildIssuePayload(raw: FeedbackRequestBody): {
   title: string;
   body: string;
   labels: string[];
 } {
+  if (raw.kind === 'diagnostics') {
+    const rawTitle = sanitizeInline(String(raw.title ?? ''), 150) || '[Diag] EduInk Studio 자동 진단 리포트';
+    const cleanTitle = rawTitle.startsWith('[Diag]') ? rawTitle : `[Diag] ${rawTitle}`;
+    const cleanBody = sanitizeInline(String(raw.body ?? raw.description ?? ''), 45000);
+    if (!cleanBody) {
+      throw new Error('진단 리포트 내용이 비어 있습니다.');
+    }
+    const requested = Array.isArray(raw.labels)
+      ? raw.labels.filter((l): l is string => typeof l === 'string' && VALID_DIAG_LABELS.has(l))
+      : [];
+    const labels = Array.from(new Set(['diagnostics', ...requested]));
+    return {
+      title: cleanTitle,
+      body: cleanBody,
+      labels,
+    };
+  }
+
   const category: FeedbackCategory = VALID_CATEGORIES.includes(raw.category as FeedbackCategory)
     ? (raw.category as FeedbackCategory)
     : '불편사항';
