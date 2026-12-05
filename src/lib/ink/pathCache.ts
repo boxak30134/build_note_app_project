@@ -1,5 +1,5 @@
 import { getStroke, type StrokeOptions } from 'perfect-freehand';
-import { naturalPenEasing } from '../../canvas/render';
+import { EXCALIDRAW_STREAMLINE_PRECISE, excalidrawEaseOutSine } from '../../canvas/render';
 import type { CommittedStroke, InkPoint, StrokeStyle } from './types';
 
 // Stroke 객체가 GC될 때 Path2D 인스턴스도 자동 해제되도록 WeakMap 사용
@@ -15,7 +15,7 @@ export function getPerfectFreehandOptions(
       size: Math.max(1, style.size),
       thinning: 0,
       smoothing: 0.5,
-      streamline: 0.5,
+      streamline: 0.45,
       simulatePressure: false,
       start: { taper: 0, cap: true },
       end: { taper: 0, cap: true },
@@ -25,6 +25,7 @@ export function getPerfectFreehandOptions(
 
   const hasPressure = points.some((p) => p.pressure !== 0.5);
   const sim = !hasPressure;
+  const stylusStreamline = hasPressure ? EXCALIDRAW_STREAMLINE_PRECISE : undefined;
 
   switch (style.tool) {
     case 'fountain-sharp':
@@ -32,8 +33,8 @@ export function getPerfectFreehandOptions(
         size: style.size,
         thinning: 0.72,
         smoothing: 0.58,
-        streamline: 0.5,
-        easing: naturalPenEasing,
+        streamline: stylusStreamline ?? 0.45,
+        easing: excalidrawEaseOutSine,
         start: { taper: 4, cap: true },
         end: { taper: isComplete ? 8 : 0, cap: true },
         simulatePressure: sim,
@@ -44,7 +45,7 @@ export function getPerfectFreehandOptions(
         size: style.size,
         thinning: 0.25,
         smoothing: 0.45,
-        streamline: 0.42,
+        streamline: stylusStreamline ?? 0.4,
         start: { taper: 0, cap: false },
         end: { taper: 0, cap: false },
         simulatePressure: sim,
@@ -55,7 +56,7 @@ export function getPerfectFreehandOptions(
         size: style.size,
         thinning: 0.05,
         smoothing: 0.6,
-        streamline: 0.5,
+        streamline: stylusStreamline ?? 0.45,
         start: { taper: 0, cap: true },
         end: { taper: 0, cap: true },
         simulatePressure: false,
@@ -65,9 +66,9 @@ export function getPerfectFreehandOptions(
       return {
         size: style.size * 1.25,
         thinning: 0.88,
-        smoothing: 0.75,
-        streamline: 0.65,
-        easing: naturalPenEasing,
+        smoothing: 0.72,
+        streamline: hasPressure ? 0.28 : 0.58,
+        easing: excalidrawEaseOutSine,
         start: { taper: 10, cap: true },
         end: { taper: isComplete ? 14 : 0, cap: true },
         simulatePressure: sim,
@@ -78,10 +79,10 @@ export function getPerfectFreehandOptions(
     default:
       return {
         size: style.size,
-        thinning: 0.55,
-        smoothing: 0.52,
-        streamline: 0.48,
-        easing: naturalPenEasing,
+        thinning: 0.6,
+        smoothing: 0.5,
+        streamline: stylusStreamline ?? 0.48,
+        easing: excalidrawEaseOutSine,
         start: { taper: 2, cap: true },
         end: { taper: isComplete ? 3 : 0, cap: true },
         simulatePressure: sim,

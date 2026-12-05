@@ -43,10 +43,20 @@ export const naturalPenEasing = (t: number): number => {
   return c * c * (3 - 2 * c);
 };
 
+/** Excalidraw 스타일러스 전용 초저지연 streamline (DEFAULT_STROKE_STREAMLINE_PRECISE) */
+export const EXCALIDRAW_STREAMLINE_PRECISE = 0.2;
+
+/** Excalidraw freehand easing (easeOutSine) */
+export const excalidrawEaseOutSine = (t: number): number => {
+  const c = Math.max(0, Math.min(1, t));
+  return Math.sin((c * Math.PI) / 2);
+};
+
 export function getPenStrokeOptions(stroke: Stroke, simulatePressure = false, isComplete = true) {
   const penType = stroke.penType || 'pencil';
   const hasPressure = stroke.points.some((p) => p[2] !== 0.5);
   const sim = simulatePressure || !hasPressure;
+  const penStreamline = hasPressure && !simulatePressure ? EXCALIDRAW_STREAMLINE_PRECISE : undefined;
 
   switch (penType) {
     case 'fountain-sharp':
@@ -55,8 +65,8 @@ export function getPenStrokeOptions(stroke: Stroke, simulatePressure = false, is
         size: stroke.size,
         thinning: 0.72,
         smoothing: 0.58,
-        streamline: 0.5,
-        easing: naturalPenEasing,
+        streamline: penStreamline ?? 0.45,
+        easing: excalidrawEaseOutSine,
         start: { taper: 4, cap: true },
         end: { taper: isComplete ? 8 : 0, cap: true },
         simulatePressure: sim,
@@ -68,7 +78,7 @@ export function getPenStrokeOptions(stroke: Stroke, simulatePressure = false, is
         size: stroke.size,
         thinning: 0.25,
         smoothing: 0.45,
-        streamline: 0.42,
+        streamline: penStreamline ?? 0.4,
         start: { taper: 0, cap: false },
         end: { taper: 0, cap: false },
         simulatePressure: sim,
@@ -80,7 +90,7 @@ export function getPenStrokeOptions(stroke: Stroke, simulatePressure = false, is
         size: stroke.size,
         thinning: 0.05,
         smoothing: 0.6,
-        streamline: 0.5,
+        streamline: penStreamline ?? 0.45,
         start: { taper: 0, cap: true },
         end: { taper: 0, cap: true },
         simulatePressure: false,
@@ -91,9 +101,9 @@ export function getPenStrokeOptions(stroke: Stroke, simulatePressure = false, is
       return {
         size: stroke.size * 1.25,
         thinning: 0.88,
-        smoothing: 0.75,
-        streamline: 0.65,
-        easing: naturalPenEasing,
+        smoothing: 0.72,
+        streamline: hasPressure && !simulatePressure ? 0.28 : 0.58,
+        easing: excalidrawEaseOutSine,
         start: { taper: 10, cap: true },
         end: { taper: isComplete ? 14 : 0, cap: true },
         simulatePressure: sim,
@@ -101,13 +111,13 @@ export function getPenStrokeOptions(stroke: Stroke, simulatePressure = false, is
       };
     case 'pencil':
     default:
-      // 4. 연필: 기존 자연스러운 필기감
+      // 4. 연필: Excalidraw 튜닝 밸런스 (스타일러스 0.2 streamline)
       return {
         size: stroke.size,
-        thinning: 0.55,
-        smoothing: 0.52,
-        streamline: 0.48,
-        easing: naturalPenEasing,
+        thinning: 0.6,
+        smoothing: 0.5,
+        streamline: penStreamline ?? 0.48,
+        easing: excalidrawEaseOutSine,
         start: { taper: 2, cap: true },
         end: { taper: isComplete ? 3 : 0, cap: true },
         simulatePressure: sim,
@@ -157,15 +167,15 @@ type RenderPoint = [number, number, number];
 function getStreamlineAlpha(penType: Stroke['penType']): number {
   switch (penType) {
     case 'brush':
-      return 0.45;
+      return 0.72;
     case 'fountain-sharp':
     case 'fountain-flat':
-      return 0.52;
+      return 0.76;
     case 'ballpoint':
-      return 0.62;
+      return 0.86;
     case 'pencil':
     default:
-      return 0.58;
+      return 0.8;
   }
 }
 
@@ -187,20 +197,40 @@ function appendSmoothedStep(
   const dy = ry - prev[1];
   const dist = Math.hypot(dx, dy);
 
-  let alpha = Math.min(0.92, baseAlpha + Math.min(0.32, dist / 45));
+  let alpha = Math.min(0.95, baseAlpha + Math.min(0.18, dist / 35));
   if (i >= 2 && dist > 0.4) {
+    const prev2 = smoothed[i - 2];
+    const ax = prev[0] - prev2[0];
+    const ay = prev[1] - prev2[1];
+    const aLen = Math.hypot(ax, ay);
     const anchor = smoothed[Math.max(0, i - 3)];
     const vx = prev[0] - anchor[0];
     const vy = prev[1] - anchor[1];
     const vLen = Math.hypot(vx, vy);
-    if (vLen > 1.2) {
+
+    // 인접 구간 대비 방향이 반대로 교번하는 미세 진동(대각선 계단 지터)만 선별 완화
+    let isOscillatingJitter = false;
+    if (i >= 3 && aLen > 0.4 && dist < 10) {
+      const prev3 = smoothed[i - 3];
+      const px0 = prev2[0] - prev3[0];
+      const py0 = prev2[1] - prev3[1];
+      const crossPrev = px0 * ay - py0 * ax;
+      const crossCurr = ax * dy - ay * dx;
+      if (crossPrev * crossCurr < -0.5) {
+        isOscillatingJitter = true;
+      }
+    }
+
+    if (isOscillatingJitter) {
+      alpha = Math.min(alpha, 0.36);
+    } else if (vLen > 1.2) {
       const cosTheta = (vx * dx + vy * dy) / (vLen * dist);
       if (cosTheta < 0.35) {
-        // 의도적인 직각/예각 모서리(ㄱ, ㄴ, 4, 7 등)는 뭉개지지 않도록 반응성을 높임
-        alpha = Math.max(alpha, 0.86);
-      } else if (cosTheta > 0.72 && dist < 8) {
-        // 완만한 직선·대각선의 미세 디지타이저 지터는 더 강하게 정제
-        alpha = Math.max(0.32, baseAlpha * 0.84 + Math.min(0.24, dist / 50));
+        // 의도적인 직각/예각 모서리(ㄱ, ㄴ, 4, 7 등)는 즉시 추종
+        alpha = Math.max(alpha, 0.9);
+      } else if (cosTheta > 0.85 && dist < 3.5) {
+        // 초미세 떨림(<3.5px)만 가볍게 정제
+        alpha = Math.max(0.68, baseAlpha * 0.9);
       }
     }
   }
@@ -208,7 +238,7 @@ function appendSmoothedStep(
   smoothed.push([
     prev[0] + dx * alpha,
     prev[1] + dy * alpha,
-    prev[2] + (rp - prev[2]) * 0.65,
+    prev[2] + (rp - prev[2]) * 0.72,
   ]);
 }
 
@@ -572,6 +602,82 @@ export function cachedBounds(s: Stroke): AABB {
 
 export function intersects(a: AABB, b: AABB): boolean {
   return a.minX <= b.maxX && a.maxX >= b.minX && a.minY <= b.maxY && a.maxY >= b.minY;
+}
+
+interface CachedStrokeBitmap {
+  dpr: number;
+  canvas: HTMLCanvasElement;
+  ox: number;
+  oy: number;
+  logicalW: number;
+  logicalH: number;
+}
+
+const MAX_STROKE_BITMAP_PX = 2048;
+const strokeBitmapCache = new WeakMap<Stroke, CachedStrokeBitmap>();
+
+export function hasCachedStrokeBitmap(stroke: Stroke): boolean {
+  return strokeBitmapCache.has(stroke);
+}
+
+/**
+ * Excalidraw elementWithCanvasCache 원리:
+ * 완성된 스트로크를 바운딩 박스 기준 소형 오프스크린 캔버스에 1회 래스터화해 WeakMap으로 캐싱하고,
+ * 청크 재렌더·줌 종료·스크롤 시 drawImage 1회 호출로 고속 복원한다.
+ */
+export function drawStrokeCached(
+  ctx: CanvasRenderingContext2D,
+  stroke: Stroke,
+  dpr = 1,
+  opts: { faded?: boolean; isComplete?: boolean } = {},
+): void {
+  if (
+    opts.faded ||
+    opts.isComplete === false ||
+    stroke.tool === 'highlighter' ||
+    typeof document === 'undefined'
+  ) {
+    drawStroke(ctx, stroke, opts);
+    return;
+  }
+
+  const safeDpr = Math.max(1, Number.isFinite(dpr) ? dpr : 1);
+  let cached = strokeBitmapCache.get(stroke);
+  if (!cached || cached.dpr !== safeDpr) {
+    const b = cachedBounds(stroke);
+    const pad = Math.max(12, Math.ceil((stroke.size || 4) * 2.5));
+    const ox = Math.floor(b.minX - pad);
+    const oy = Math.floor(b.minY - pad);
+    const logicalW = Math.max(1, Math.ceil(b.maxX - ox + pad));
+    const logicalH = Math.max(1, Math.ceil(b.maxY - oy + pad));
+    const pxW = Math.ceil(logicalW * safeDpr);
+    const pxH = Math.ceil(logicalH * safeDpr);
+
+    if (pxW <= 0 || pxH <= 0 || pxW > MAX_STROKE_BITMAP_PX || pxH > MAX_STROKE_BITMAP_PX) {
+      drawStroke(ctx, stroke, opts);
+      return;
+    }
+
+    const offscreen = document.createElement('canvas');
+    offscreen.width = pxW;
+    offscreen.height = pxH;
+    const offCtx = offscreen.getContext('2d');
+    if (!offCtx) {
+      // jsdom 등 오프스크린 2D 컨텍스트 미지원 테스트 환경에서는 벡터 경로로 폴백
+      drawStroke(ctx, stroke, opts);
+      return;
+    }
+
+    offCtx.save();
+    offCtx.setTransform(safeDpr, 0, 0, safeDpr, -ox * safeDpr, -oy * safeDpr);
+    drawStroke(offCtx, stroke, { isComplete: true });
+    offCtx.restore();
+
+    cached = { dpr: safeDpr, canvas: offscreen, ox, oy, logicalW, logicalH };
+    strokeBitmapCache.set(stroke, cached);
+  }
+
+  ctx.drawImage(cached.canvas, cached.ox, cached.oy, cached.logicalW, cached.logicalH);
 }
 
 /** 올가미 선택 스트로크를 PNG(Base64 dataURL)로 캡처 — AI 질의 컨텍스트용 */

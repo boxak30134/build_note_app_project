@@ -20,7 +20,7 @@ import {
 import { useSettings, activeColor } from '../store/settingsStore';
 import { useSessions } from '../store/sessionStore';
 import { useContextMenu } from '../store/contextMenuStore';
-import { cachedBounds, drawIncrementalStrokeSegment, drawStroke, eraseStrokeMask, intersects, renderLassoFeedback } from './render';
+import { cachedBounds, drawIncrementalStrokeSegment, drawStroke, drawStrokeCached, eraseStrokeMask, intersects, renderLassoFeedback } from './render';
 import {
   appendStrokePoint,
   coalescedEventsOf,
@@ -528,9 +528,19 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
       l.lastRenderedIndex = nextIdx;
 
       const preds = predicted.current;
-      if (preds.length > 0 && l.stroke.points.length > 0) {
-        const lastConfirmed = l.stroke.points[l.stroke.points.length - 1];
-        let irCtx = cachedSession?.irCtx ?? null;
+      const pts = l.stroke.points;
+      const dryCanvas = canvasRef.current;
+      const dryCtx = dryCanvas ? getStandardContext(dryCanvas) : null;
+      let irCtx = cachedSession?.irCtx ?? null;
+      const hasIndependentOverlay =
+        Boolean(cachedSession) &&
+        interactionRef.current !== null &&
+        (irCtx ?? interactionRef.current.getContext('2d')) !== dryCtx;
+      const shouldRenderTipOverlay =
+        pts.length > 0 && (preds.length > 0 || (hasIndependentOverlay && pts.length >= 2));
+
+      if (shouldRenderTipOverlay) {
+        const lastConfirmed = pts[pts.length - 1];
         if (!irCtx) {
           const ir = prepareInteraction(true);
           if (ir) {
@@ -549,7 +559,16 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
         }
         if (irCtx) {
           hasPredictedTailRef.current = true;
-          const tailPts = [lastConfirmed, ...preds];
+          const tailPts: StrokePoint[] = [];
+          if (pts.length >= 2 && hasIndependentOverlay) {
+            const prevPt = pts[pts.length - 2];
+            tailPts.push([
+              (prevPt[0] + lastConfirmed[0]) * 0.5,
+              (prevPt[1] + lastConfirmed[1]) * 0.5,
+              lastConfirmed[2],
+            ]);
+          }
+          tailPts.push(lastConfirmed, ...preds);
           let minX = tailPts[0][0];
           let maxX = minX;
           let minY = tailPts[0][1];
@@ -573,7 +592,7 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
           }
           irCtx.save();
           irCtx.strokeStyle = l.stroke.color;
-          irCtx.lineWidth = Math.max(0.8, l.stroke.size * 0.75);
+          irCtx.lineWidth = Math.max(0.8, l.stroke.size * (preds.length > 0 ? 0.82 : 0.92));
           irCtx.lineCap = 'round';
           irCtx.lineJoin = 'round';
           if (l.stroke.tool === 'highlighter') {
@@ -631,11 +650,11 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
     ) => {
       const r = prepareChunk(chunkIdx, canvas, true);
       if (!r) return;
-      const { ctx, view } = r;
+      const { ctx, view, dpr } = r;
       for (const s of allStrokes) {
         if (excludedIds && excludedIds.has(s.id)) continue;
         if (!intersects(cachedBounds(s), view)) continue;
-        drawStroke(ctx, s, { isComplete: true });
+        drawStrokeCached(ctx, s, dpr, { isComplete: true });
       }
     },
     [prepareChunk],
