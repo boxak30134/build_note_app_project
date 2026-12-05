@@ -291,7 +291,7 @@ export class ThumbnailPipeline {
           ctx.save();
           ctx.scale(scale, scale);
           for (let i = 0; i < strokes.length; i++) {
-            drawStroke(ctx, strokes[i]);
+            drawStroke(ctx, strokes[i], { isComplete: true });
             if (i + 1 < strokes.length && (i + 1) % THUMBNAIL_STROKE_YIELD_BATCH === 0) {
               ctx.restore();
               const y0 = perfNow();
