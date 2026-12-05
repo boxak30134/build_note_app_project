@@ -216,8 +216,8 @@ describe('REQ_canvas_rendering_optimization: 2-레이어 분리 · ±1 청크 �
     // 화면 밖으로 이탈한 0번 청크는 width/height=0으로 GPU 컨텍스트 메모리 해제
     expect(unmountedChunk0El.width).toBe(0);
     expect(unmountedChunk0El.height).toBe(0);
-    // 새로 마운트된 6번 청크는 교차하는 기존 스트로크를 즉시 복원 렌더링함 (perfect-freehand fill)
-    expect(chunk6Mock.ctx.fill).toHaveBeenCalled();
+    // 새로 마운트된 6번 청크는 교차하는 기존 스트로크를 즉시 복원 렌더링함
+    expect(chunk6Mock.ctx.stroke).toHaveBeenCalled();
   });
 
   it('2. pointermove 중에는 RAF로 배칭해 Active Layer(wet)에만 그리고 Static Layer와 React 리렌더를 차단한다', async () => {
@@ -295,22 +295,17 @@ describe('REQ_canvas_rendering_optimization: 2-레이어 분리 · ±1 청크 �
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     });
 
-    // ActiveCanvas(wet)가 투명 오버레이 실시간 가시성을 위해 desynchronized: false 합성 컨텍스트로 단일 활성 획만 RAF에서 다시 그려야 함
+    // Active Layer(wet)가 desynchronized:true 누락 합성 버그 없이 표준 2D 컨텍스트로 즉시 화면에 커밋되어야 함
     expect(wetGetContextArgs.length).toBeGreaterThan(0);
-    expect(
-      wetGetContextArgs.every((args) => !((args[1] as CanvasRenderingContext2DSettings | undefined)?.desynchronized)),
-    ).toBe(true);
-    expect(wet.ctx.fill).toHaveBeenCalled();
-    expect(wet.ctx.clearRect).toHaveBeenCalled();
-    expect(committed.ctx.fill).not.toHaveBeenCalled();
+    expect(wetGetContextArgs.every((args) => args.length === 1 && args[0] === '2d')).toBe(true);
+    expect(wet.ctx.stroke).toHaveBeenCalled();
+    expect(wet.ctx.clearRect).not.toHaveBeenCalled();
     expect(committed.ctx.stroke).not.toHaveBeenCalled();
-
-    vi.mocked(wet.ctx.clearRect).mockClear();
 
     // pointerup 시 정적 레이어 1회 베이크 + wet 1회 초기화
     act(() => dispatchPen(pageEl, 'pointerup', { clientX: 100, clientY: 60 }));
     expect(committed.ctx.drawImage).toHaveBeenCalledTimes(1);
-    expect(committed.ctx.fill).toHaveBeenCalled();
+    expect(committed.ctx.stroke).toHaveBeenCalled();
     expect(wet.ctx.clearRect).toHaveBeenCalledTimes(1);
     expect(strokes.getAll()).toHaveLength(1);
   });

@@ -20,23 +20,13 @@ import {
 import { useSettings, activeColor } from '../store/settingsStore';
 import { useSessions } from '../store/sessionStore';
 import { useContextMenu } from '../store/contextMenuStore';
-import {
-  cachedBounds,
-  drawActiveStrokeWithPrediction,
-  drawStroke,
-  eraseStrokeMask,
-  intersects,
-  renderLassoFeedback,
-} from './render';
+import { cachedBounds, drawIncrementalStrokeSegment, drawStroke, eraseStrokeMask, intersects, renderLassoFeedback } from './render';
 import {
   appendStrokePoint,
   coalescedEventsOf,
-  getLowLatencyContext,
   getStandardContext,
-  OVERLAY_CONTEXT_OPTIONS,
   predictedEventsOf,
 } from './lowLatency';
-import { InkRenderWorkerClient, supportsOffscreenInkWorker } from './inkWorkerClient';
 import {
   globalPalmRejectionState,
   normalizePenPressure,
@@ -75,9 +65,6 @@ interface Props {
   session: NoteSession;
   viewportRef: React.RefObject<HTMLDivElement | null>;
   active: boolean;
-  onDrawingLockChange?: (locked: boolean) => void;
-  /** 선택적 OffscreenCanvas 워커 렌더링 활성화 여부 (기본값 false: 메인 스레드 ActiveCanvas 동기 즉시 렌더링) */
-  enableOffscreenWorker?: boolean;
 }
 
 /**
@@ -155,7 +142,7 @@ function getStrokesInYRange(session: NoteSession, minY: number, maxY: number): S
  * - Static Cache Layer (`canvasRef` / `chunkCanvasesRef`): 확정된 누적 필기 전용 (가시 영역 ±1 청크만 마운트).
  * - Active Stroke Layer (`wetRef`, 표준 2D 컴포지터 동기화): 현재 진행 중인 단일 활성 획 전용 캔버스.
  */
-export function InkCanvas({ session, viewportRef, active, onDrawingLockChange, enableOffscreenWorker = false }: Props) {
+export function InkCanvas({ session, viewportRef, active }: Props) {
   /** [Layer 1] Static Cache Canvas (Dry ink): 확정된 누적 필기 보관용 정적 비트맵 버퍼 */
   const canvasRef = useRef<HTMLCanvasElement>(null);
   /** [Layer 2] Active Canvas (Wet ink): 진행 중인 단일 펜 필기 전용 캔버스 */
@@ -176,12 +163,6 @@ export function InkCanvas({ session, viewportRef, active, onDrawingLockChange, e
     return { start: 0, end: 0, total: 1 };
   });
   const live = useRef<Live>(null);
-  const activePointerIdRef = useRef<number | null>(null);
-  const onDrawingLockChangeRef = useRef(onDrawingLockChange);
-  onDrawingLockChangeRef.current = onDrawingLockChange;
-  const workerClientRef = useRef<InkRenderWorkerClient | null>(null);
-  const workerFailedRef = useRef(false);
-  const [wetCanvasEpoch, setWetCanvasEpoch] = useState(0);
   const predicted = useRef<StrokePoint[]>([]);
   const frame = useRef(0);
   const wetFrame = useRef(0);
@@ -218,8 +199,8 @@ export function InkCanvas({ session, viewportRef, active, onDrawingLockChange, e
       viewport.clientHeight > 0 ? viewport.clientHeight : viewport.getBoundingClientRect().height;
 
     const rawDpr = window.devicePixelRatio || 1;
-    // 1x~1.5x 화면 및 확대(200%+) 시에도 계단 현상 없이 선명한 벡터 외곽선을 유지 (상한 3.0)
-    const dpr = Math.min(Math.max(rawDpr * Math.min(Math.max(z, 1), 1.5), 2.0), 3.0);
+    // 1x~1.5x 화면에서도 대각선 계단 현상을 막기 위해 최소 2.0x 슈퍼샘플링(최대 3.0x) 유지
+    const dpr = Math.min(Math.max(rawDpr, 2.0), 3.0);
     return { pageW, pageH, dpr, z, viewport, viewportHeight, page };
   }, [session, viewportRef]);
 
@@ -295,54 +276,29 @@ export function InkCanvas({ session, viewportRef, active, onDrawingLockChange, e
       if (!canvas || !dims) return null;
       const { pageW, pageH, dpr, z, viewport } = dims;
 
-      const maxWetLogicalH = Math.max(CHUNK_HEIGHT, Math.floor(8000 / dpr));
-      const winH = Math.min(CHUNK_HEIGHT * 2, maxWetLogicalH);
       let wetTop = 0;
       let wetHeight = pageH;
-      if (pageH > winH) {
+      if (pageH > CHUNK_HEIGHT * 2) {
         const vTopPage = viewport.scrollTop / (z > 0 ? z : 1);
-        wetTop = Math.max(0, Math.min(pageH - winH, Math.floor(vTopPage / CHUNK_HEIGHT) * CHUNK_HEIGHT));
-        wetHeight = Math.min(pageH - wetTop, winH);
+        wetTop = Math.max(0, Math.floor(vTopPage / CHUNK_HEIGHT) * CHUNK_HEIGHT);
+        wetHeight = Math.min(pageH - wetTop, CHUNK_HEIGHT * 2);
       }
 
       const w = Math.max(1, Math.round(pageW * dpr));
       const h = Math.max(1, Math.round(wetHeight * dpr));
-      const nextTop = `${wetTop}px`;
-      const nextWidth = `${pageW}px`;
-      const nextHeight = `${wetHeight}px`;
-      if (canvas.style.top !== nextTop) canvas.style.top = nextTop;
-      if (canvas.style.width !== nextWidth) canvas.style.width = nextWidth;
-      if (canvas.style.height !== nextHeight) canvas.style.height = nextHeight;
-
-      // 선택적 OffscreenCanvas 워커 모드(enableOffscreenWorker=true 일 때만 활성화; 기본값은 메인 스레드 동기 렌더링)
-      if (enableOffscreenWorker && !workerClientRef.current && !workerFailedRef.current && supportsOffscreenInkWorker()) {
-        workerClientRef.current = new InkRenderWorkerClient({
-          onFallbackNeeded: () => {
-            workerFailedRef.current = true;
-            setWetCanvasEpoch((prev) => prev + 1);
-          },
-        });
-      }
-      const wc = enableOffscreenWorker ? workerClientRef.current : null;
-      if (wc && !wc.hasFailed) {
-        if (!wc.isActive) {
-          wc.initCanvas(canvas, { pixelW: w, pixelH: h, pageW, wetTop, wetHeight, dpr });
-        } else {
-          wc.resize({ pixelW: w, pixelH: h, pageW, wetTop, wetHeight, dpr });
-        }
-        if (wc.isActive) {
-          if (shouldClear) wc.clear();
-          return null;
-        }
-      }
-
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
         canvas.height = h;
       }
+      const nextTop = `${wetTop}px`;
+      const nextHeight = `${wetHeight}px`;
+      if (canvas.style.top !== nextTop) canvas.style.top = nextTop;
+      if (canvas.style.height !== nextHeight) canvas.style.height = nextHeight;
 
-      // 메인 스레드 ActiveCanvas: desynchronized 제거 및 표준 { alpha: true } 컨텍스트 + StaticCanvas와 동일한 dpr/좌표 변환
-      const ctx = getLowLatencyContext(canvas, OVERLAY_CONTEXT_OPTIONS);
+      // Windows/Chromium/WebView 환경에서 transparent + desynchronized:true 오버레이가
+      // pointerup 전까지 화면에 합성(composite)되지 않고 빈 화면으로 남는 GPU 드라이버 버그를 방지하기 위해
+      // Active Layer 도 표준 2D 컨텍스트로 즉시 화면 손상 영역(damage rect)을 커밋한다.
+      const ctx = getStandardContext(canvas);
       if (!ctx) return null;
       ctx.imageSmoothingEnabled = true;
       if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
@@ -359,7 +315,7 @@ export function InkCanvas({ session, viewportRef, active, onDrawingLockChange, e
       };
       return { ctx, view, wetTop, wetHeight, pageW, dpr };
     },
-    [getPageDimensions, enableOffscreenWorker],
+    [getPageDimensions],
   );
 
   /** [Layer 3] Interaction Overlay 캔버스 준비 (desynchronized: false, 줌·GPU 텍스처 한도 보정) */
@@ -503,47 +459,26 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
   );
 
   /**
-   * 2-레이어 엄격 분리: ActiveCanvas(wetRef, 표준 { alpha: true }) 에서 진행 중인 단 1개의 획만
-   * pointerdown/pointermove 시점에 rAF 대기 없이 즉시 동기적으로 clear + 재렌더한다.
+   * 2-레이어 엄격 분리: pointerdown / pointermove 중에는 상단 활성 캔버스(wetRef)에만
+   * clearRect 없이 신규 세그먼트를 증분(Incremental) 렌더링하고, 하단 정적 캔버스에는 접근하지 않는다.
    */
-  const renderActiveStroke = useCallback(() => {
+  const drawWetIncremental = useCallback(() => {
     const l = live.current;
     if (l?.kind !== 'draw') return;
-    const t0 = perfNow();
-    const r = prepareWet(true);
-    if (!r) {
-      const wc = workerClientRef.current;
-      if (enableOffscreenWorker && wc?.isActive) {
-        wc.beginStroke(l.stroke);
-        l.lastRenderedIndex = l.stroke.points.length;
-      }
-      return;
-    }
-    drawActiveStrokeWithPrediction(r.ctx, l.stroke, predicted.current);
-    l.lastRenderedIndex = l.stroke.points.length;
-    const dt = perfNow() - t0;
-    if (dt > l.maxRenderFrameMs) {
-      l.maxRenderFrameMs = dt;
-    }
-  }, [prepareWet, enableOffscreenWorker]);
+    const prevIdx = l.lastRenderedIndex;
+    const wr = prepareWet(false);
+    if (!wr) return;
+    const nextIdx = drawIncrementalStrokeSegment(wr.ctx, l.stroke, prevIdx);
+    l.lastRenderedIndex = nextIdx;
+  }, [prepareWet]);
 
   const drawWet = useCallback(() => {
     const l = live.current;
     if (l?.kind === 'draw') {
-      renderActiveStroke();
+      drawWetIncremental();
       return;
     }
     const r = prepareWet(true);
-    const wc = workerClientRef.current;
-    if (enableOffscreenWorker && wc?.isActive) {
-      if (l?.kind === 'lasso' && l.poly.length > 0) {
-        wc.drawLasso(l.poly, l.closedPoly);
-      } else if (l?.kind === 'erase' && l.trail.length) {
-        const p = l.trail[l.trail.length - 1];
-        wc.drawEraser(p.x, p.y, useSettings.getState().eraserSize);
-      }
-      return;
-    }
     if (!r) return;
     const { ctx } = r;
     if (l?.kind === 'lasso' && l.poly.length > 0) {
@@ -558,7 +493,7 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
       ctx.stroke();
       ctx.restore();
     }
-  }, [prepareWet, renderActiveStroke, enableOffscreenWorker]);
+  }, [prepareWet, drawWetIncremental]);
 
   const renderSingleChunk = useCallback(
     (
@@ -859,32 +794,11 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
       }
     };
 
-    const setTextLayerPassThrough = (blocked: boolean) => {
-      const root = session.pageEl ?? viewport;
-      const textLayer = root.querySelector<HTMLElement>('[data-testid="text-object-layer"]');
-      if (textLayer) {
-        textLayer.style.pointerEvents = blocked ? 'none' : '';
-        textLayer.dataset.drawingLocked = blocked ? 'true' : 'false';
-        const items = textLayer.querySelectorAll<HTMLElement>('[data-testid^="text-object-"]');
-        items.forEach((el) => {
-          el.style.pointerEvents = blocked ? 'none' : '';
-        });
-      }
-    };
-
     const onPointerDown = (e: PointerEvent) => {
       if (!session.pageEl) return;
       const target = e.target as HTMLElement | null;
       if (target?.closest?.('[data-overlay]')) return; // 핀/말풍선/액션바
       gestureLayout = null;
-
-      // 단일 포인터 잠금(activePointerIdRef): 활성 획 진행 중 추가 포인터(2손가락 핀치 등) 즉시 차단
-      if (activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId) {
-        if (longPress?.pointerType === 'touch') cancelLongPress();
-        e.preventDefault();
-        e.stopPropagation();
-        return;
-      }
 
       // 펜이 이미 용지 내부에서 필기 중일 때 들어온 손바닥 터치는 용지 안팎 무관하게 즉시 차단
       if (e.pointerType === 'touch') {
@@ -955,14 +869,11 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
       if (ui.readOnly || (!isDrawPointer(e) && !hardwareEraser) || effectiveTool === 'none') return;
       e.preventDefault();
       e.stopPropagation();
-      activePointerIdRef.current = e.pointerId;
       // S-Pen 필기 중에는 사이드바 썸네일 생성 큐를 즉시 일시 정지해 240Hz 프레임 드랍 원천 차단
       thumbnailPipeline.setPaused(true);
       // 2.3 제스처 판정 대기 차단: 호버 없이 바로 닿은 펜도 첫 샘플부터 스크롤 판정 지연 없이 필기
       viewport.style.touchAction = 'none';
       viewport.classList.add('is-inking');
-      setTextLayerPassThrough(true);
-      onDrawingLockChangeRef.current?.(true);
       predicted.current = [];
       if (typeof viewport.setPointerCapture === 'function') {
         try {
@@ -1033,7 +944,7 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
             points: [[p.x, p.y, pressure]],
           },
         };
-        renderActiveStroke();
+        drawWetIncremental();
         return;
       }
       requestDraw();
@@ -1059,44 +970,23 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
         cancelLongPress();
       }
       const l = live.current;
-      if (!l || l.pointerId !== e.pointerId || (activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId)) {
-        if (activePointerIdRef.current !== null && e.pointerType === 'touch') {
-          e.preventDefault();
-          e.stopPropagation();
-        }
-        return;
-      }
+      if (!l || l.pointerId !== e.pointerId) return;
       e.preventDefault();
       e.stopPropagation(); // 필기 중 펜 이동이 상위 패닝/줌 핸들러로 버블링되어 화면이 끌리는 것을 차단
       // 2.2 S-Pen 240Hz 원시 샘플 전수 복원
       const list = coalescedEventsOf(e);
       if (l.kind === 'draw') {
-        const added: StrokePoint[] = [];
         for (const ce of list) {
           const p = toPage(ce);
-          const pt: StrokePoint = [p.x, p.y, normalizePenPressure(ce.pressure, ce.pointerType)];
-          if (appendStrokePoint(l.stroke.points, pt)) {
-            added.push(pt);
-          } else if (l.stroke.points.length > 0) {
-            // 정지 압력 갱신 포인트도 Worker 상태에 반영
-            added.push(l.stroke.points[l.stroke.points.length - 1]);
-          }
+          appendStrokePoint(l.stroke.points, [p.x, p.y, normalizePenPressure(ce.pressure, ce.pointerType)]);
         }
         // 예측 잉크: 다음 프레임 펜 위치를 미리 그려 체감 지연을 줄인다 (저장 X)
         predicted.current = predictedEventsOf(e).map((pe) => {
           const p = toPage(pe);
           return [p.x, p.y, normalizePenPressure(pe.pressure, pe.pointerType)] as StrokePoint;
         });
-        const wc = enableOffscreenWorker ? workerClientRef.current : null;
-        if (wc?.isActive) {
-          if (added.length > 0 || predicted.current.length > 0) {
-            wc.appendPoints(added, predicted.current);
-          }
-          l.lastRenderedIndex = l.stroke.points.length;
-          return;
-        }
-        // 좌표는 useRef(l.stroke.points)에 수집한 직후 rAF 대기 없이 ActiveCanvas에 즉시 동기 렌더링
-        renderActiveStroke();
+        // 좌표는 useRef(l.stroke.points)에 무상태 수집하고 실제 드로잉은 requestAnimationFrame으로 배칭
+        requestWet();
         return;
       } else if (l.kind === 'lasso') {
         for (const ce of list) l.poly.push(toPage(ce));
@@ -1151,12 +1041,9 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
       if (!l) return;
       if (l.pointerId !== e.pointerId && !isStylusPointer(e)) return;
       live.current = null;
-      activePointerIdRef.current = null;
       gestureLayout = null;
       predicted.current = [];
       viewport.classList.remove('is-inking');
-      setTextLayerPassThrough(false);
-      onDrawingLockChangeRef.current?.(false);
       thumbnailPipeline.setPaused(false);
       // 필기 종료 즉시 뷰포트 터치 제스처·스크롤 즉각 복원
       viewport.style.touchAction = '';
@@ -1222,13 +1109,11 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
             return;
           }
 
-          const workerOwnsWet = Boolean(workerClientRef.current?.isActive);
-          // 2) 미렌더링 잔여 점이 있으면 메인 스레드 Active Canvas 에 최신 확정 획을 반영
-          if (!workerOwnsWet && wetCanvas && l.lastRenderedIndex < finalStroke.points.length) {
-            const wr = prepare(wetCanvas, true);
+          // 2) 미렌더링 잔여 점이 있으면 Active Canvas 에 마저 증분 렌더링
+          if (wetCanvas && l.lastRenderedIndex < finalStroke.points.length) {
+            const wr = prepare(wetCanvas, false);
             if (wr) {
-              drawStroke(wr.ctx, finalStroke, { isComplete: true });
-              l.lastRenderedIndex = finalStroke.points.length;
+              l.lastRenderedIndex = drawIncrementalStrokeSegment(wr.ctx, finalStroke, l.lastRenderedIndex);
             }
           }
 
@@ -1258,7 +1143,6 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
             const overlapBottom = Math.min(topY + chunkH, wetTop + wetHeight);
 
             if (
-              !workerOwnsWet &&
               finalStroke.tool !== 'highlighter' &&
               chunkCtx &&
               wetCanvas &&
@@ -1399,33 +1283,16 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
       });
     };
 
-    const onLostPointerCapture = (e: PointerEvent) => {
-      if (live.current?.pointerId === e.pointerId || activePointerIdRef.current === e.pointerId) {
-        finish(e, true);
-      }
-    };
-    const onWheel = (e: WheelEvent) => {
-      if (activePointerIdRef.current !== null || live.current !== null || palmState.isPenDrawing) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
-    };
-
     viewport.addEventListener('pointerdown', onPointerDown, { capture: true });
     viewport.addEventListener('pointermove', onPointerMove, { capture: true });
     viewport.addEventListener('pointerup', onUp, { capture: true });
     viewport.addEventListener('pointercancel', onCancel, { capture: true });
-    viewport.addEventListener('lostpointercapture', onLostPointerCapture);
     viewport.addEventListener('pointerleave', onLeave);
-    viewport.addEventListener('wheel', onWheel, { capture: true, passive: false });
     viewport.addEventListener('contextmenu', onContextMenu);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
     return () => {
       cancelLongPress();
-      activePointerIdRef.current = null;
-      setTextLayerPassThrough(false);
-      onDrawingLockChangeRef.current?.(false);
       cancelAnimationFrame(moveRaf);
       cancelAnimationFrame(frame.current);
       frame.current = 0;
@@ -1433,27 +1300,16 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
       wetFrame.current = 0;
       thumbnailPipeline.setPaused(false);
       viewport.classList.remove('is-lasso-dragging');
-      viewport.classList.remove('is-inking');
-      viewport.style.touchAction = '';
       viewport.removeEventListener('pointerdown', onPointerDown, { capture: true });
       viewport.removeEventListener('pointermove', onPointerMove, { capture: true });
       viewport.removeEventListener('pointerup', onUp, { capture: true });
       viewport.removeEventListener('pointercancel', onCancel, { capture: true });
-      viewport.removeEventListener('lostpointercapture', onLostPointerCapture);
       viewport.removeEventListener('pointerleave', onLeave);
-      viewport.removeEventListener('wheel', onWheel, { capture: true });
       viewport.removeEventListener('contextmenu', onContextMenu);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
     };
-  }, [session, viewportRef, prepare, prepareChunk, prepareWet, renderActiveStroke, drawWet, requestDraw, requestWet, draw, drawChunks, drawMoveInteraction, enableOffscreenWorker]);
-
-  useEffect(() => {
-    return () => {
-      workerClientRef.current?.dispose();
-      workerClientRef.current = null;
-    };
-  }, [wetCanvasEpoch]);
+  }, [session, viewportRef, prepare, prepareChunk, prepareWet, drawWetIncremental, requestDraw, requestWet, draw, drawChunks, drawMoveInteraction]);
 
   const initializedChunkCanvases = useRef<WeakSet<HTMLCanvasElement>>(new WeakSet());
   const chunkRefCallbacks = useRef<Map<number, (el: HTMLCanvasElement | null) => void>>(new Map());
@@ -1528,25 +1384,21 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
             style={{
               top: `${topY}px`,
               height: `${CHUNK_HEIGHT}px`,
-              touchAction: 'none',
             }}
             aria-hidden
           />
         );
       })}
       <canvas
-        key={`wet-${wetCanvasEpoch}`}
         ref={wetRef}
         data-testid="ink-canvas-wet"
         className="ink-canvas-wet pointer-events-none absolute inset-x-0 w-full"
-        style={{ zIndex: 31, touchAction: 'none' }}
         aria-hidden
       />
       <canvas
         ref={interactionRef}
         data-testid="ink-canvas-interaction"
         className="ink-canvas-interaction pointer-events-none absolute inset-x-0 w-full"
-        style={{ touchAction: 'none' }}
         aria-hidden
       />
     </>

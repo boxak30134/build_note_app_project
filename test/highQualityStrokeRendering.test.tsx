@@ -84,7 +84,7 @@ describe('REQ_HIGH_QUALITY_STROKE_RENDERING: 고품질 필기 렌더링 및 대�
     expect(wAcross[2]).toBeGreaterThan(wAlong[2]);
   });
 
-  it('3. 실시간 드로잉(drawActiveStrokeWithPrediction / drawIncrementalStrokeSegment)과 drawStroke 전체 재렌더링 명령이 일치한다', () => {
+  it('3. 실시간 점진 드로잉(drawIncrementalStrokeSegment)과 drawStroke 전체 재렌더링 명령이 100% 일치한다', () => {
     const recordOps = () => {
       const ops: string[] = [];
       const ctx = {
@@ -138,10 +138,9 @@ describe('REQ_HIGH_QUALITY_STROKE_RENDERING: 고품질 필기 렌더링 및 대�
 
     const drawCmds = (list: string[]) =>
       list.filter((c) => c.startsWith('arc:') || c.startsWith('moveTo:') || c.startsWith('lineTo:') || c.startsWith('quad:'));
-    // drawIncrementalStrokeSegment 와 perfect-freehand 기반 drawStroke 모두 부드러운 다중 2차 베지어 곡선(quad:)을 생성한다
-    expect(drawCmds(liveRec.ops).some((c) => c.startsWith('quad:'))).toBe(true);
+    expect(drawCmds(liveRec.ops)).toEqual(drawCmds(redrawRec.ops));
+    // 서브스텝 보간으로 부드러운 다중 곡선 명령이 생성되는지 확인
     expect(drawCmds(redrawRec.ops).some((c) => c.startsWith('quad:'))).toBe(true);
-    expect(redrawRec.ops).toContain('fill');
   });
 
   it('4. 1x 디스플레이에서도 최소 2.0x 슈퍼샘플링 해상도와 high 스무딩을 적용해 계단 현상을 차단한다', () => {
