@@ -3,6 +3,7 @@ import type { Stroke } from '../core/strokes/StrokeStore';
 import type { EolKind, TextEncodingKind } from '../core/codec/textCodec';
 import type { Annotation } from '../features/annotations/types';
 import type { NoteTextObject } from '../core/text/textObjects';
+import type { InkBoxElement, NoteMode } from '../core/dualMode/types';
 import { createPage, type NotePage } from '../core/page/pageTypes';
 import type { CustomFontRecord } from '../core/font/fontManager';
 import type { UserWordStat } from '../types/adaptiveGlossary';
@@ -34,6 +35,10 @@ export interface NoteRecord {
   strokes: Stroke[];
   annotations: Annotation[];
   textObjects?: NoteTextObject[];
+  /** 듀얼 모드('drawing' | 'text', 기존 노트 하위 호환 기본 'text') */
+  noteMode?: NoteMode;
+  /** 텍스트 전용 모드용 국소 고해상도 드로잉 박스 목록 */
+  inkBoxes?: InkBoxElement[];
   /** 문서 페이지 목록 (규격·스타일·방향 보존, 기본 A4) */
   pages?: NotePage[];
   encoding: TextEncodingKind;
@@ -128,6 +133,8 @@ export function emptyNote(partial: Partial<NoteRecord> = {}): NoteRecord {
     strokes: [],
     annotations: [],
     textObjects: [],
+    noteMode: 'text',
+    inkBoxes: [],
     pages: [createPage()],
     encoding: 'utf-8',
     eol: 'lf',

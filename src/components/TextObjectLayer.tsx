@@ -299,7 +299,8 @@ export function TextObjectLayer({ session, activeTool }: Props) {
   const newDraftIdRef = useRef<string | null>(null);
   const isComposingRef = useRef<boolean>(false);
 
-  const isTextToolActive = activeTool === 'none';
+  const isDrawingNoteMode = ui?.noteMode === 'drawing';
+  const isTextToolActive = activeTool === 'none' || isDrawingNoteMode;
 
   // pageId -> pageIndex 맵 구축
   const pageIdToIndex = new Map<string, number>();
@@ -369,12 +370,57 @@ export function TextObjectLayer({ session, activeTool }: Props) {
   };
 
   // 텍스트 도구 활성 상태에서 노트 위 탭 시 즉시 해당 위치에 인라인 커서 활성화 (Direct-to-Note)
+  // 드로잉 전용 모드에서는 더블탭(dblclick) 시 해당 위치에 독립 TextBox 생성/편집
   useEffect(() => {
     const notePage = session.pageEl;
     if (!notePage) return;
 
+    const handleDrawingDoubleClick = (e: MouseEvent) => {
+      if (ui?.noteMode !== 'drawing' || ui?.readOnly) return;
+      const target = e.target as HTMLElement;
+      if (target.closest('[data-testid^="text-object-"]') || target.closest('button, a, input, textarea, select')) {
+        return;
+      }
+      if (notePage !== target && !notePage.contains(target)) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (editingId) {
+        const curObj = textObjects.find((t) => t.id === editingId);
+        if (curObj) commitEditing(curObj);
+      }
+
+      const resolved = resolvePageAndLocalCoords(
+        notePage,
+        session.ui.pages,
+        e.clientX,
+        e.clientY,
+        session.ui.currentPageIndex,
+        target,
+      );
+      const rect = notePage.getBoundingClientRect();
+      const zoomUsed = Number(notePage.dataset.zoom) || 1;
+      const fallbackPageId = session.ui.pages[session.ui.currentPageIndex]?.id ?? session.ui.pages[0]?.id ?? 'page-1';
+      const pageId = resolved?.page.id ?? fallbackPageId;
+      const localX = resolved?.localX ?? Math.max(10, Math.round((e.clientX - rect.left) / zoomUsed));
+      const localY = resolved?.localY ?? Math.max(10, Math.round((e.clientY - rect.top) / zoomUsed));
+
+      const newObj = session.addTextObject(
+        {
+          pageId,
+          x: localX,
+          y: localY,
+          text: '',
+          fontSize: 16,
+          color: '#1e293b',
+        },
+        false,
+      );
+      startEditing(newObj, true);
+    };
+
     const handlePointerDownCapture = (e: PointerEvent | MouseEvent) => {
-      if (activeTool !== 'none') return;
+      if (ui?.noteMode === 'drawing' || activeTool !== 'none') return;
       const target = e.target as HTMLElement;
 
       // 이미 텍스트 입력창이나 버튼, 툴바 등을 누른 경우는 통과
@@ -507,11 +553,13 @@ export function TextObjectLayer({ session, activeTool }: Props) {
 
     notePage.addEventListener('pointerdown', handlePointerDownCapture, { capture: true });
     notePage.addEventListener('mousedown', handlePointerDownCapture, { capture: true });
+    notePage.addEventListener('dblclick', handleDrawingDoubleClick);
     return () => {
       notePage.removeEventListener('pointerdown', handlePointerDownCapture, { capture: true });
       notePage.removeEventListener('mousedown', handlePointerDownCapture, { capture: true });
+      notePage.removeEventListener('dblclick', handleDrawingDoubleClick);
     };
-  }, [session, activeTool, session.pageEl, session.ui.pages, session.ui.currentPageIndex, editingId, textObjects, draftText]);
+  }, [session, activeTool, ui?.noteMode, ui?.readOnly, session.pageEl, session.ui.pages, session.ui.currentPageIndex, editingId, textObjects, draftText]);
 
   if (!session.pageEl) return null;
   const notePageEl = session.pageEl;
@@ -523,7 +571,7 @@ export function TextObjectLayer({ session, activeTool }: Props) {
     >
       {textObjects.map((obj) => {
         const pageIdx = pageIdToIndex.get(obj.pageId) ?? 0;
-        const pageOffset = getPageOffset(notePageEl, pageIdx, obj.pageId);
+        const pageOffset = getPageOffset(notePageEl, pageIdx, obj.pageId) ?? (isDrawingNoteMode ? { x: 0, y: 0 } : null);
 
         // 가설 4 진단 로그
         const el = clickedPageElementMap.get(obj.pageId) ?? findPageElement(notePageEl, pageIdx);
@@ -560,10 +608,21 @@ export function TextObjectLayer({ session, activeTool }: Props) {
               color: obj.color || '#1e293b',
             }}
             className={`absolute ${
-              isTextToolActive ? 'pointer-events-auto cursor-text' : 'pointer-events-none'
+              isDrawingNoteMode
+                ? 'pointer-events-auto cursor-text rounded border border-dashed border-slate-300/80 bg-white/80 px-1.5 py-0.5'
+                : isTextToolActive
+                  ? 'pointer-events-auto cursor-text'
+                  : 'pointer-events-none'
             }`}
             onClick={(e) => {
-              if (!isTextToolActive) return;
+              if (isDrawingNoteMode || !isTextToolActive) return;
+              e.stopPropagation();
+              if (!isEditing) {
+                startEditing(obj, false);
+              }
+            }}
+            onDoubleClick={(e) => {
+              if (!isDrawingNoteMode || ui?.readOnly) return;
               e.stopPropagation();
               if (!isEditing) {
                 startEditing(obj, false);

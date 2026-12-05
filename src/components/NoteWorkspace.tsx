@@ -5,7 +5,8 @@ import { useSessionUI } from '../store/sessionStore';
 import { useSettings } from '../store/settingsStore';
 import { useTabs } from '../store/tabsStore';
 import { toast } from '../store/uiStore';
-import { InkCanvas } from '../canvas/InkCanvas';
+import { DualInkCanvas } from './canvas/DualInkCanvas';
+import { InkBox } from './canvas/InkBox';
 import { OverlayLayer } from './OverlayLayer';
 import { TextObjectLayer } from './TextObjectLayer';
 import { SelectionMenu } from './SelectionMenu';
@@ -104,6 +105,11 @@ function LoadedWorkspace({
   const hostRef = useRef<HTMLDivElement>(null);
   const ui = useSessionUI(session.id);
   const settings = useSettings();
+  const isDrawingMode = ui.noteMode === 'drawing';
+
+  useEffect(() => {
+    session.syncEditorEditability();
+  }, [session, ui.noteMode]);
   const {
     docFormat,
     defaultPaperSize,
@@ -851,6 +857,7 @@ function LoadedWorkspace({
                 if (el) session.pageEl = el;
               }}
               data-testid="note-page"
+              data-note-mode={ui.noteMode}
               data-doc-format={docFormat}
               data-paper-size={currentPage.size}
               data-zoom={zoom}
@@ -934,14 +941,30 @@ function LoadedWorkspace({
               )}
               <div
                 ref={hostRef}
-                className="relative z-10"
+                className={
+                  isDrawingMode
+                    ? isPdfDoc
+                      ? 'relative z-10 pointer-events-none select-none'
+                      : 'relative z-10 pointer-events-none select-none opacity-0'
+                    : 'relative z-10'
+                }
                 style={{
                   fontFamily: activeFont.family,
                   fontSize: `${fontSize}px`,
                   ['--note-font-size' as string]: `${fontSize}px`,
                 }}
               />
-              <InkCanvas session={session} viewportRef={viewportRef} active={active} />
+              {isDrawingMode ? (
+                <DualInkCanvas session={session} viewportRef={viewportRef} active={active} />
+              ) : (
+                (ui.inkBoxes ?? []).length > 0 && (
+                  <div data-testid="ink-box-layer" className="relative z-20 px-6 pb-6">
+                    {(ui.inkBoxes ?? []).map((box) => (
+                      <InkBox key={box.id} session={session} box={box} readOnly={ui.readOnly} />
+                    ))}
+                  </div>
+                )
+              )}
               <TextObjectLayer session={session} activeTool={settings.tool} />
               <OverlayLayer session={session} />
             </div>
