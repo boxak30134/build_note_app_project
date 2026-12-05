@@ -76,6 +76,8 @@ interface Props {
   viewportRef: React.RefObject<HTMLDivElement | null>;
   active: boolean;
   onDrawingLockChange?: (locked: boolean) => void;
+  /** 선택적 OffscreenCanvas 워커 렌더링 활성화 여부 (기본값 false: 메인 스레드 ActiveCanvas 동기 즉시 렌더링) */
+  enableOffscreenWorker?: boolean;
 }
 
 /**
@@ -153,7 +155,7 @@ function getStrokesInYRange(session: NoteSession, minY: number, maxY: number): S
  * - Static Cache Layer (`canvasRef` / `chunkCanvasesRef`): 확정된 누적 필기 전용 (가시 영역 ±1 청크만 마운트).
  * - Active Stroke Layer (`wetRef`, 표준 2D 컴포지터 동기화): 현재 진행 중인 단일 활성 획 전용 캔버스.
  */
-export function InkCanvas({ session, viewportRef, active, onDrawingLockChange }: Props) {
+export function InkCanvas({ session, viewportRef, active, onDrawingLockChange, enableOffscreenWorker = false }: Props) {
   /** [Layer 1] Static Cache Canvas (Dry ink): 확정된 누적 필기 보관용 정적 비트맵 버퍼 */
   const canvasRef = useRef<HTMLCanvasElement>(null);
   /** [Layer 2] Active Canvas (Wet ink): 진행 중인 단일 펜 필기 전용 캔버스 */
@@ -306,12 +308,14 @@ export function InkCanvas({ session, viewportRef, active, onDrawingLockChange }:
       const w = Math.max(1, Math.round(pageW * dpr));
       const h = Math.max(1, Math.round(wetHeight * dpr));
       const nextTop = `${wetTop}px`;
+      const nextWidth = `${pageW}px`;
       const nextHeight = `${wetHeight}px`;
       if (canvas.style.top !== nextTop) canvas.style.top = nextTop;
+      if (canvas.style.width !== nextWidth) canvas.style.width = nextWidth;
       if (canvas.style.height !== nextHeight) canvas.style.height = nextHeight;
 
-      // OffscreenCanvas + WebGL2/2D 전용 워커 지원 시 ActiveCanvas 제어권 이관 및 스레드 격리
-      if (!workerClientRef.current && !workerFailedRef.current && supportsOffscreenInkWorker()) {
+      // 선택적 OffscreenCanvas 워커 모드(enableOffscreenWorker=true 일 때만 활성화; 기본값은 메인 스레드 동기 렌더링)
+      if (enableOffscreenWorker && !workerClientRef.current && !workerFailedRef.current && supportsOffscreenInkWorker()) {
         workerClientRef.current = new InkRenderWorkerClient({
           onFallbackNeeded: () => {
             workerFailedRef.current = true;
@@ -319,7 +323,7 @@ export function InkCanvas({ session, viewportRef, active, onDrawingLockChange }:
           },
         });
       }
-      const wc = workerClientRef.current;
+      const wc = enableOffscreenWorker ? workerClientRef.current : null;
       if (wc && !wc.hasFailed) {
         if (!wc.isActive) {
           wc.initCanvas(canvas, { pixelW: w, pixelH: h, pageW, wetTop, wetHeight, dpr });
@@ -337,7 +341,7 @@ export function InkCanvas({ session, viewportRef, active, onDrawingLockChange }:
         canvas.height = h;
       }
 
-      // 폴백: 메인 스레드 ActiveCanvas (desynchronized: true)
+      // 메인 스레드 ActiveCanvas: desynchronized 제거 및 표준 { alpha: true } 컨텍스트 + StaticCanvas와 동일한 dpr/좌표 변환
       const ctx = getLowLatencyContext(canvas, OVERLAY_CONTEXT_OPTIONS);
       if (!ctx) return null;
       ctx.imageSmoothingEnabled = true;
@@ -355,7 +359,7 @@ export function InkCanvas({ session, viewportRef, active, onDrawingLockChange }:
       };
       return { ctx, view, wetTop, wetHeight, pageW, dpr };
     },
-    [getPageDimensions],
+    [getPageDimensions, enableOffscreenWorker],
   );
 
   /** [Layer 3] Interaction Overlay 캔버스 준비 (desynchronized: false, 줌·GPU 텍스처 한도 보정) */
@@ -499,18 +503,40 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
   );
 
   /**
-   * 2-레이어 엄격 분리: ActiveCanvas(wetRef, desynchronized: true) 에서 진행 중인 단 1개의 획만
-   * requestAnimationFrame 루프에서 지우고 perfect-freehand 외곽선 + 예측 Tail 로 다시 그린다.
+   * 2-레이어 엄격 분리: ActiveCanvas(wetRef, 표준 { alpha: true }) 에서 진행 중인 단 1개의 획만
+   * pointerdown/pointermove 시점에 rAF 대기 없이 즉시 동기적으로 clear + 재렌더한다.
    */
-  const drawWet = useCallback(() => {
+  const renderActiveStroke = useCallback(() => {
     const l = live.current;
+    if (l?.kind !== 'draw') return;
+    const t0 = perfNow();
     const r = prepareWet(true);
-    const wc = workerClientRef.current;
-    if (wc?.isActive) {
-      if (l?.kind === 'draw') {
+    if (!r) {
+      const wc = workerClientRef.current;
+      if (enableOffscreenWorker && wc?.isActive) {
         wc.beginStroke(l.stroke);
         l.lastRenderedIndex = l.stroke.points.length;
-      } else if (l?.kind === 'lasso' && l.poly.length > 0) {
+      }
+      return;
+    }
+    drawActiveStrokeWithPrediction(r.ctx, l.stroke, predicted.current);
+    l.lastRenderedIndex = l.stroke.points.length;
+    const dt = perfNow() - t0;
+    if (dt > l.maxRenderFrameMs) {
+      l.maxRenderFrameMs = dt;
+    }
+  }, [prepareWet, enableOffscreenWorker]);
+
+  const drawWet = useCallback(() => {
+    const l = live.current;
+    if (l?.kind === 'draw') {
+      renderActiveStroke();
+      return;
+    }
+    const r = prepareWet(true);
+    const wc = workerClientRef.current;
+    if (enableOffscreenWorker && wc?.isActive) {
+      if (l?.kind === 'lasso' && l.poly.length > 0) {
         wc.drawLasso(l.poly, l.closedPoly);
       } else if (l?.kind === 'erase' && l.trail.length) {
         const p = l.trail[l.trail.length - 1];
@@ -520,11 +546,6 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
     }
     if (!r) return;
     const { ctx } = r;
-    if (l?.kind === 'draw') {
-      drawActiveStrokeWithPrediction(ctx, l.stroke, predicted.current);
-      l.lastRenderedIndex = l.stroke.points.length;
-      return;
-    }
     if (l?.kind === 'lasso' && l.poly.length > 0) {
       renderLassoFeedback(ctx, l.poly, l.closedPoly);
     }
@@ -537,7 +558,7 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
       ctx.stroke();
       ctx.restore();
     }
-  }, [prepareWet]);
+  }, [prepareWet, renderActiveStroke, enableOffscreenWorker]);
 
   const renderSingleChunk = useCallback(
     (
@@ -1012,7 +1033,7 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
             points: [[p.x, p.y, pressure]],
           },
         };
-        drawWet();
+        renderActiveStroke();
         return;
       }
       requestDraw();
@@ -1066,7 +1087,7 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
           const p = toPage(pe);
           return [p.x, p.y, normalizePenPressure(pe.pressure, pe.pointerType)] as StrokePoint;
         });
-        const wc = workerClientRef.current;
+        const wc = enableOffscreenWorker ? workerClientRef.current : null;
         if (wc?.isActive) {
           if (added.length > 0 || predicted.current.length > 0) {
             wc.appendPoints(added, predicted.current);
@@ -1074,8 +1095,8 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
           l.lastRenderedIndex = l.stroke.points.length;
           return;
         }
-        // 좌표는 useRef(l.stroke.points)에 무상태 수집하고 실제 드로잉은 requestAnimationFrame으로 배칭
-        requestWet();
+        // 좌표는 useRef(l.stroke.points)에 수집한 직후 rAF 대기 없이 ActiveCanvas에 즉시 동기 렌더링
+        renderActiveStroke();
         return;
       } else if (l.kind === 'lasso') {
         for (const ce of list) l.poly.push(toPage(ce));
@@ -1425,7 +1446,7 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
     };
-  }, [session, viewportRef, prepare, prepareChunk, prepareWet, drawWet, requestDraw, requestWet, draw, drawChunks, drawMoveInteraction]);
+  }, [session, viewportRef, prepare, prepareChunk, prepareWet, renderActiveStroke, drawWet, requestDraw, requestWet, draw, drawChunks, drawMoveInteraction, enableOffscreenWorker]);
 
   useEffect(() => {
     return () => {
@@ -1518,7 +1539,7 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
         ref={wetRef}
         data-testid="ink-canvas-wet"
         className="ink-canvas-wet pointer-events-none absolute inset-x-0 w-full"
-        style={{ touchAction: 'none' }}
+        style={{ zIndex: 31, touchAction: 'none' }}
         aria-hidden
       />
       <canvas

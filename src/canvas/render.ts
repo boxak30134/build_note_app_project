@@ -62,7 +62,7 @@ export function getPenStrokeOptions(stroke: Stroke, simulatePressure = false, is
         smoothing: 0.58,
         streamline: 0.5,
         easing: naturalPenEasing,
-        start: { taper: 4, cap: true },
+        start: { taper: isComplete ? 4 : 0, cap: true },
         end: { taper: isComplete ? 8 : 0, cap: true },
         simulatePressure: sim,
         last: isComplete,
@@ -99,7 +99,7 @@ export function getPenStrokeOptions(stroke: Stroke, simulatePressure = false, is
         smoothing: 0.75,
         streamline: 0.65,
         easing: naturalPenEasing,
-        start: { taper: 10, cap: true },
+        start: { taper: isComplete ? 10 : 0, cap: true },
         end: { taper: isComplete ? 14 : 0, cap: true },
         simulatePressure: sim,
         last: isComplete,
@@ -113,7 +113,7 @@ export function getPenStrokeOptions(stroke: Stroke, simulatePressure = false, is
         smoothing: 0.52,
         streamline: 0.48,
         easing: naturalPenEasing,
-        start: { taper: 2, cap: true },
+        start: { taper: isComplete ? 2 : 0, cap: true },
         end: { taper: isComplete ? 3 : 0, cap: true },
         simulatePressure: sim,
         last: isComplete,
@@ -166,16 +166,22 @@ export function drawStroke(
   } else {
     if (opts.faded) ctx.globalAlpha = 0.2;
     ctx.fillStyle = stroke.color;
-    if (typeof Path2D !== 'undefined') {
-      const path = pencilPath(stroke, false, isComplete);
-      ctx.fill(path);
-    } else {
-      const outline = getStrokeOutlineCached(stroke, false, isComplete);
-      if (outline.length > 0) {
+    const outline = getStrokeOutlineCached(stroke, false, isComplete);
+    if (outline.length >= 3) {
+      if (typeof Path2D !== 'undefined') {
+        const path = pencilPath(stroke, false, isComplete);
+        ctx.fill(path);
+      } else {
         ctx.beginPath();
         traceOutline(ctx, outline);
         ctx.fill();
       }
+    } else {
+      const [px, py, pp] = stroke.points[0];
+      const radius = Math.max(0.75, stroke.size * 0.45 * Math.max(0.35, pp ?? 0.5));
+      ctx.beginPath();
+      ctx.arc(px, py, radius, 0, Math.PI * 2);
+      ctx.fill();
     }
   }
   ctx.restore();

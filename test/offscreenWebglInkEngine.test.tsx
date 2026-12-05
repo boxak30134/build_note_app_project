@@ -364,7 +364,7 @@ describe('REQ_offscreen_webgl_ink_engine: Dedicated Worker(OffscreenCanvas) + We
       let renderCount = 0;
       function Harness() {
         renderCount++;
-        return <InkCanvas session={session} viewportRef={ref} active />;
+        return <InkCanvas session={session} viewportRef={ref} active enableOffscreenWorker />;
       }
 
       const { container } = render(<Harness />);
