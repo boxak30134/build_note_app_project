@@ -240,19 +240,20 @@ describe('REQ_zero_latency_excalidraw_ink: 0-Frame 동기 필기 & Dirty-Rect �
   });
 
   it('3. computeDirtyBakeRect 정밀 크롭 및 43점 곡선 획 GPU ctx.stroke() 호출 상한(<= 65)을 준수한다', () => {
-    const dirty = computeDirtyBakeRect(
-      { minX: 120, minY: 220, maxX: 260, maxY: 310 },
-      4,
-      2,
-      0,
-      0,
-      1600,
-      0,
-      1600,
-      3200,
-      1600,
-      3200,
-    );
+    const dirty = computeDirtyBakeRect({
+      bounds: { minX: 120, minY: 220, maxX: 260, maxY: 310 },
+      pad: 20,
+      pageW: 800,
+      wetTop: 0,
+      wetHeight: 1600,
+      chunkTop: 0,
+      chunkHeight: 1600,
+      dpr: 2,
+      wetWidthPx: 1600,
+      wetHeightPx: 3200,
+      chunkWidthPx: 1600,
+      chunkHeightPx: 3200,
+    });
     expect(dirty).not.toBeNull();
     expect(dirty!.sw).toBeLessThan(1600);
     expect(dirty!.sh).toBeLessThan(3200);

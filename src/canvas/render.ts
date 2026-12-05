@@ -500,8 +500,7 @@ export function drawIncrementalStrokeSegment(
           ctx.stroke();
         }
       } else {
-        const steps =
-          wDelta > 0.14 ? Math.min(5, Math.max(2, Math.ceil(wDelta / 0.12))) : 1;
+        const steps = wDelta > 0.14 ? Math.min(5, Math.max(2, Math.ceil(wDelta / 0.12))) : 1;
         if (steps === 1) {
           ctx.lineWidth = (w0 + w1) * 0.5;
           ctx.beginPath();

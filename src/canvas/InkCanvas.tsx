@@ -125,39 +125,37 @@ export function computeSlidingWindowChunkRange(
   return { start, end, total: base.total };
 }
 
-export function computeDirtyBakeRect(
-  bounds: AABB,
-  strokeSize: number,
-  dpr: number,
-  wetTop: number,
-  overlapTop: number,
-  overlapBottom: number,
-  topY: number,
-  wetWidth: number,
-  wetHeight: number,
-  chunkWidth: number,
-  chunkHeight: number,
-): { sx: number; sy: number; sw: number; sh: number; dx: number; dy: number; dw: number; dh: number } | null {
-  const pad = Math.max(16, strokeSize + 16);
-  const clipLeft = Math.max(0, Math.floor((bounds.minX - pad) * dpr));
-  const clipRight = Math.min(Math.min(wetWidth, chunkWidth), Math.ceil((bounds.maxX + pad) * dpr));
-  const sw = clipRight - clipLeft;
-  if (sw <= 0) return null;
+export function computeDirtyBakeRect(params: {
+  bounds: AABB;
+  pad: number;
+  pageW: number;
+  wetTop: number;
+  wetHeight: number;
+  chunkTop: number;
+  chunkHeight: number;
+  dpr: number;
+  wetWidthPx: number;
+  wetHeightPx: number;
+  chunkWidthPx: number;
+  chunkHeightPx: number;
+}): { sx: number; sy: number; sw: number; sh: number; dx: number; dy: number } | null {
+  const { bounds, pad, pageW, wetTop, wetHeight, chunkTop, chunkHeight, dpr, wetWidthPx, wetHeightPx, chunkWidthPx, chunkHeightPx } = params;
+  const dirtyLeft = Math.max(0, Math.floor(bounds.minX - pad));
+  const dirtyRight = Math.min(pageW, Math.ceil(bounds.maxX + pad));
+  const dirtyTop = Math.max(chunkTop, wetTop, Math.floor(bounds.minY - pad));
+  const dirtyBottom = Math.min(chunkTop + chunkHeight, wetTop + wetHeight, Math.ceil(bounds.maxY + pad));
+  if (dirtyRight <= dirtyLeft || dirtyBottom <= dirtyTop) return null;
 
-  const clipTopPage = Math.max(overlapTop, bounds.minY - pad);
-  const clipBottomPage = Math.min(overlapBottom, bounds.maxY + pad);
-  if (clipBottomPage <= clipTopPage) return null;
-
-  const sy = Math.max(0, Math.floor((clipTopPage - wetTop) * dpr));
-  const syEnd = Math.min(wetHeight, Math.ceil((clipBottomPage - wetTop) * dpr));
-  const sh = syEnd - sy;
-  if (sh <= 0) return null;
-
-  const dy = Math.max(0, Math.floor((clipTopPage - topY) * dpr));
-  const dh = Math.min(sh, chunkHeight - dy);
-  if (dh <= 0) return null;
-
-  return { sx: clipLeft, sy, sw, sh, dx: clipLeft, dy, dw: sw, dh };
+  const sx = Math.max(0, Math.floor(dirtyLeft * dpr));
+  const sy = Math.max(0, Math.floor((dirtyTop - wetTop) * dpr));
+  const dx = Math.max(0, Math.floor(dirtyLeft * dpr));
+  const dy = Math.max(0, Math.floor((dirtyTop - chunkTop) * dpr));
+  const rawW = Math.ceil((dirtyRight - dirtyLeft) * dpr);
+  const rawH = Math.ceil((dirtyBottom - dirtyTop) * dpr);
+  const sw = Math.min(rawW, wetWidthPx - sx, chunkWidthPx - dx);
+  const sh = Math.min(rawH, wetHeightPx - sy, chunkHeightPx - dy);
+  if (sw <= 0 || sh <= 0) return null;
+  return { sx, sy, sw, sh, dx, dy };
 }
 
 function getStrokesInYRange(session: NoteSession, minY: number, maxY: number): Stroke[] {
@@ -1361,8 +1359,10 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
           // 3) Committed Canvas(청크 타일)에 Dirty-Rect 크롭 베이킹 및 벡터 스트로크 반영
           const dims = preDims ?? getPageDimensions();
           const dpr = dims?.dpr || Math.min(Math.max(window.devicePixelRatio || 1, 2.0), 3.0);
+          const pageW = dims?.pageW || 0;
           const pageH = dims?.pageH || 0;
           const sBounds = cachedBounds(finalStroke);
+          const bakePad = Math.max(16, (finalStroke.size || 4) + 16);
           const startChunk = Math.max(0, Math.floor(sBounds.minY / CHUNK_HEIGHT));
           const endChunk = Math.max(startChunk, Math.floor(sBounds.maxY / CHUNK_HEIGHT));
 
@@ -1393,24 +1393,25 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
               chunkCanvas.height > 0 &&
               overlapBottom > overlapTop
             ) {
-              const dirty = computeDirtyBakeRect(
-                sBounds,
-                finalStroke.size,
-                dpr,
+              const dirty = computeDirtyBakeRect({
+                bounds: sBounds,
+                pad: bakePad,
+                pageW: pageW > 0 ? pageW : Math.round(chunkCanvas.width / dpr),
                 wetTop,
-                overlapTop,
-                overlapBottom,
-                topY,
-                wetCanvas.width,
-                wetCanvas.height,
-                chunkCanvas.width,
-                chunkCanvas.height,
-              );
+                wetHeight,
+                chunkTop: topY,
+                chunkHeight: chunkH,
+                dpr,
+                wetWidthPx: wetCanvas.width,
+                wetHeightPx: wetCanvas.height,
+                chunkWidthPx: chunkCanvas.width,
+                chunkHeightPx: chunkCanvas.height,
+              });
+
+              chunkCtx.save();
+              chunkCtx.imageSmoothingEnabled = false;
+              chunkCtx.setTransform(1, 0, 0, 1, 0, 0); // [핵심 1] 1:1 디바이스 픽셀 Dirty-Rect 전사
               if (dirty) {
-                chunkCtx.save();
-                // 1:1 정수 디바이스 픽셀 복사 시 불필요한 바이리니어 리샘플링 제거
-                chunkCtx.imageSmoothingEnabled = false;
-                chunkCtx.setTransform(1, 0, 0, 1, 0, 0);
                 chunkCtx.drawImage(
                   wetCanvas,
                   dirty.sx,
@@ -1419,11 +1420,21 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
                   dirty.sh,
                   dirty.dx,
                   dirty.dy,
-                  dirty.dw,
-                  dirty.dh,
+                  dirty.sw,
+                  dirty.sh,
                 );
-                chunkCtx.restore();
+              } else {
+                const overlapH = overlapBottom - overlapTop;
+                const sy = Math.round((overlapTop - wetTop) * dpr);
+                const sh = Math.min(wetCanvas.height - sy, Math.round(overlapH * dpr));
+                const dy = Math.round((overlapTop - topY) * dpr);
+                const dh = Math.min(chunkCanvas.height - dy, Math.round(overlapH * dpr));
+                const sw = Math.min(wetCanvas.width, chunkCanvas.width);
+                if (sw > 0 && sh > 0 && dh > 0) {
+                  chunkCtx.drawImage(wetCanvas, 0, sy, sw, sh, 0, dy, sw, dh);
+                }
               }
+              chunkCtx.restore();
             }
 
             if (cr) {
@@ -1431,22 +1442,21 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
             }
           }
 
-          // 4) 베이크 완료 직후 Active Canvas 의 획 영역만 Dirty-Rect 부분 초기화
+          // 4) 베이크 완료 직후 Active Canvas 의 Dirty-Rect 영역만 초고속 초기화
           if (wetCanvas) {
             wetCanvas.style.opacity = '1';
             wetCanvas.style.mixBlendMode = '';
-            const wetWr = prepareWet(false, dims);
-            if (wetWr) {
-              const clearPad = Math.max(16, finalStroke.size + 24);
+            const wr = prepareWet(false, dims);
+            if (wr) {
+              const clearPad = Math.max(20, (finalStroke.size || 4) + 20);
               const clearX = Math.max(0, Math.floor(sBounds.minX - clearPad));
-              const clearY = Math.max(wetWr.wetTop, Math.floor(sBounds.minY - clearPad));
-              const clearRight = Math.min(wetWr.pageW, Math.ceil(sBounds.maxX + clearPad));
-              const clearBottom = Math.min(wetWr.wetTop + wetWr.wetHeight, Math.ceil(sBounds.maxY + clearPad));
-              const clearW = clearRight - clearX;
-              const clearH = clearBottom - clearY;
-              if (clearW > 0 && clearH > 0) {
-                wetWr.ctx.clearRect(clearX, clearY, clearW, clearH);
-              }
+              const clearY = Math.max(wr.wetTop, Math.floor(sBounds.minY - clearPad));
+              const clearW = Math.max(1, Math.min(wr.pageW - clearX, Math.ceil(sBounds.maxX - clearX + clearPad)));
+              const clearH = Math.max(
+                1,
+                Math.min(wr.wetTop + wr.wetHeight - clearY, Math.ceil(sBounds.maxY - clearY + clearPad)),
+              );
+              wr.ctx.clearRect(clearX, clearY, clearW, clearH);
             } else {
               prepareWet(true, dims);
             }
