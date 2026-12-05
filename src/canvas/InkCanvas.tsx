@@ -26,7 +26,9 @@ import {
   coalescedEventsOf,
   getStandardContext,
   predictedEventsOf,
+  traceMidpointQuadratic,
 } from './lowLatency';
+import { ZOOM_RERENDER_DEBOUNCE_MS } from '../components/canvas/DualInkCanvas';
 import {
   globalPalmRejectionState,
   normalizePenPressure,
@@ -164,6 +166,8 @@ export function InkCanvas({ session, viewportRef, active }: Props) {
   });
   const live = useRef<Live>(null);
   const predicted = useRef<StrokePoint[]>([]);
+  const hasPredictedTailRef = useRef(false);
+  const zoomDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const frame = useRef(0);
   const wetFrame = useRef(0);
   const wetRequestedAtRef = useRef(0);
@@ -461,6 +465,7 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
   /**
    * 2-레이어 엄격 분리: pointerdown / pointermove 중에는 상단 활성 캔버스(wetRef)에만
    * clearRect 없이 신규 세그먼트를 증분(Incremental) 렌더링하고, 하단 정적 캔버스에는 접근하지 않는다.
+   * getPredictedEvents가 반환된 경우에만 Interaction Overlay에 임시 예측 꼬리를 표시한다.
    */
   const drawWetIncremental = useCallback(() => {
     const l = live.current;
@@ -470,7 +475,31 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
     if (!wr) return;
     const nextIdx = drawIncrementalStrokeSegment(wr.ctx, l.stroke, prevIdx);
     l.lastRenderedIndex = nextIdx;
-  }, [prepareWet]);
+
+    const preds = predicted.current;
+    if (preds.length > 0 && l.stroke.points.length > 0) {
+      const lastConfirmed = l.stroke.points[l.stroke.points.length - 1];
+      const ir = prepareInteraction(true);
+      if (ir) {
+        hasPredictedTailRef.current = true;
+        ir.ctx.save();
+        ir.ctx.strokeStyle = l.stroke.color;
+        ir.ctx.lineWidth = Math.max(0.8, l.stroke.size * 0.75);
+        ir.ctx.lineCap = 'round';
+        ir.ctx.lineJoin = 'round';
+        if (l.stroke.tool === 'highlighter') {
+          ir.ctx.globalAlpha = 0.28;
+        }
+        ir.ctx.beginPath();
+        traceMidpointQuadratic(ir.ctx, [lastConfirmed, ...preds]);
+        ir.ctx.stroke();
+        ir.ctx.restore();
+      }
+    } else if (hasPredictedTailRef.current) {
+      hasPredictedTailRef.current = false;
+      prepareInteraction(true);
+    }
+  }, [prepareWet, prepareInteraction]);
 
   const drawWet = useCallback(() => {
     const l = live.current;
@@ -633,9 +662,14 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
   // 2. 뷰 상태 변경(올가미 선택, 줌, 탭 활성화, 현재 페이지) 시에만 캔버스 재렌더
   useEffect(() => {
     const prev = prevViewState.current;
+    const zoomOnlyChanged =
+      prev !== null &&
+      prev.zoom !== zoom &&
+      prev.active === active &&
+      prev.sessionId === session.id &&
+      prev.currentPageIndex === currentPageIndex;
     const baseViewChanged =
       !prev ||
-      prev.zoom !== zoom ||
       prev.active !== active ||
       prev.sessionId !== session.id ||
       prev.currentPageIndex !== currentPageIndex;
@@ -643,12 +677,32 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
     prevViewState.current = { lassoIds, zoom, active, sessionId: session.id, currentPageIndex };
 
     if (baseViewChanged) {
+      if (zoomDebounceTimerRef.current) {
+        clearTimeout(zoomDebounceTimerRef.current);
+        zoomDebounceTimerRef.current = null;
+      }
       requestDraw();
+    } else if (zoomOnlyChanged) {
+      // 핀치 줌 중에는 CSS transform으로 60fps 즉시 반응하고, 종료 150ms 후 벡터 재렌더링
+      if (zoomDebounceTimerRef.current) clearTimeout(zoomDebounceTimerRef.current);
+      zoomDebounceTimerRef.current = setTimeout(() => {
+        zoomDebounceTimerRef.current = null;
+        requestDraw();
+      }, ZOOM_RERENDER_DEBOUNCE_MS);
     } else if (lassoChanged && !live.current) {
       // 올가미 선택 변경만 있는 경우 Committed Canvas 전체 재렌더 없이 Interaction Overlay 만 즉시 갱신
       drawSelectionOverlay();
     }
   }, [lassoIds, zoom, active, session.id, currentPageIndex, requestDraw, drawSelectionOverlay]);
+
+  useEffect(() => {
+    return () => {
+      if (zoomDebounceTimerRef.current) {
+        clearTimeout(zoomDebounceTimerRef.current);
+        zoomDebounceTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const viewport = viewportRef.current;
@@ -875,6 +929,10 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
       viewport.style.touchAction = 'none';
       viewport.classList.add('is-inking');
       predicted.current = [];
+      if (hasPredictedTailRef.current) {
+        hasPredictedTailRef.current = false;
+        clearInteraction();
+      }
       if (typeof viewport.setPointerCapture === 'function') {
         try {
           viewport.setPointerCapture(e.pointerId);
@@ -1043,6 +1101,10 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
       live.current = null;
       gestureLayout = null;
       predicted.current = [];
+      if (hasPredictedTailRef.current) {
+        hasPredictedTailRef.current = false;
+        clearInteraction();
+      }
       viewport.classList.remove('is-inking');
       thumbnailPipeline.setPaused(false);
       // 필기 종료 즉시 뷰포트 터치 제스처·스크롤 즉각 복원
