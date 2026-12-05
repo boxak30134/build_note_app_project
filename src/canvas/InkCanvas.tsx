@@ -124,6 +124,39 @@ export function computeSlidingWindowChunkRange(
   return { start, end, total: base.total };
 }
 
+export function computeDirtyBakeRect(params: {
+  bounds: AABB;
+  pad: number;
+  pageW: number;
+  wetTop: number;
+  wetHeight: number;
+  chunkTop: number;
+  chunkHeight: number;
+  dpr: number;
+  wetWidthPx: number;
+  wetHeightPx: number;
+  chunkWidthPx: number;
+  chunkHeightPx: number;
+}): { sx: number; sy: number; sw: number; sh: number; dx: number; dy: number } | null {
+  const { bounds, pad, pageW, wetTop, wetHeight, chunkTop, chunkHeight, dpr, wetWidthPx, wetHeightPx, chunkWidthPx, chunkHeightPx } = params;
+  const dirtyLeft = Math.max(0, Math.floor(bounds.minX - pad));
+  const dirtyRight = Math.min(pageW, Math.ceil(bounds.maxX + pad));
+  const dirtyTop = Math.max(chunkTop, wetTop, Math.floor(bounds.minY - pad));
+  const dirtyBottom = Math.min(chunkTop + chunkHeight, wetTop + wetHeight, Math.ceil(bounds.maxY + pad));
+  if (dirtyRight <= dirtyLeft || dirtyBottom <= dirtyTop) return null;
+
+  const sx = Math.max(0, Math.floor(dirtyLeft * dpr));
+  const sy = Math.max(0, Math.floor((dirtyTop - wetTop) * dpr));
+  const dx = Math.max(0, Math.floor(dirtyLeft * dpr));
+  const dy = Math.max(0, Math.floor((dirtyTop - chunkTop) * dpr));
+  const rawW = Math.ceil((dirtyRight - dirtyLeft) * dpr);
+  const rawH = Math.ceil((dirtyBottom - dirtyTop) * dpr);
+  const sw = Math.min(rawW, wetWidthPx - sx, chunkWidthPx - dx);
+  const sh = Math.min(rawH, wetHeightPx - sy, chunkHeightPx - dy);
+  if (sw <= 0 || sh <= 0) return null;
+  return { sx, sy, sw, sh, dx, dy };
+}
+
 function getStrokesInYRange(session: NoteSession, minY: number, maxY: number): Stroke[] {
   const pageRanges = session.strokes.getPageRanges?.() ?? [];
   if (pageRanges.length > 0 && typeof session.strokes.getStrokesByPages === 'function') {
@@ -208,8 +241,8 @@ export function InkCanvas({ session, viewportRef, active }: Props) {
     return { pageW, pageH, dpr, z, viewport, viewportHeight, page };
   }, [session, viewportRef]);
 
-  const updateChunkCount = useCallback(() => {
-    const dims = getPageDimensions();
+  const updateChunkCount = useCallback((premeasured?: ReturnType<typeof getPageDimensions>) => {
+    const dims = premeasured ?? getPageDimensions();
     if (!dims) return;
     const pageRanges = session.strokes.getPageRanges?.() ?? [];
     const curPage = useSessions.getState().sessions[session.id]?.currentPageIndex ?? 0;
@@ -1105,6 +1138,8 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
         hasPredictedTailRef.current = false;
         clearInteraction();
       }
+      // DOM 스타일(classList/touchAction) 변경 전 치수를 선독해 finish() 내 강제 동기 리플로우 차단
+      const preDims = l.kind === 'draw' ? getPageDimensions() : null;
       viewport.classList.remove('is-inking');
       thumbnailPipeline.setPaused(false);
       // 필기 종료 즉시 뷰포트 터치 제스처·스크롤 즉각 복원
@@ -1181,11 +1216,13 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
             }
           }
 
-          // 3) Committed Canvas(청크 타일)에 세그먼트 반영 및 베이킹
-          const dims = getPageDimensions();
+          // 3) Committed Canvas(청크 타일)에 세그먼트 반영 및 Dirty-Rect 부분 베이킹
+          const dims = preDims ?? getPageDimensions();
           const dpr = dims?.dpr || Math.min(Math.max(window.devicePixelRatio || 1, 2.0), 3.0);
+          const pageW = dims?.pageW || 0;
           const pageH = dims?.pageH || 0;
           const sBounds = cachedBounds(finalStroke);
+          const bakePad = Math.max(16, (finalStroke.size || 4) + 16);
           const startChunk = Math.max(0, Math.floor(sBounds.minY / CHUNK_HEIGHT));
           const endChunk = Math.max(startChunk, Math.floor(sBounds.maxY / CHUNK_HEIGHT));
 
@@ -1216,22 +1253,46 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
               chunkCanvas.height > 0 &&
               overlapBottom > overlapTop
             ) {
-              const overlapH = overlapBottom - overlapTop;
-              const sy = Math.round((overlapTop - wetTop) * dpr);
-              const sh = Math.min(wetCanvas.height - sy, Math.round(overlapH * dpr));
-              const dy = Math.round((overlapTop - topY) * dpr);
-              const dh = Math.min(chunkCanvas.height - dy, Math.round(overlapH * dpr));
-              const sw = Math.min(wetCanvas.width, chunkCanvas.width);
+              const dirty = computeDirtyBakeRect({
+                bounds: sBounds,
+                pad: bakePad,
+                pageW: pageW > 0 ? pageW : Math.round(chunkCanvas.width / dpr),
+                wetTop,
+                wetHeight,
+                chunkTop: topY,
+                chunkHeight: chunkH,
+                dpr,
+                wetWidthPx: wetCanvas.width,
+                wetHeightPx: wetCanvas.height,
+                chunkWidthPx: chunkCanvas.width,
+                chunkHeightPx: chunkCanvas.height,
+              });
 
               chunkCtx.save();
-              chunkCtx.imageSmoothingEnabled = true;
-              if ('imageSmoothingQuality' in chunkCtx) chunkCtx.imageSmoothingQuality = 'high';
-              chunkCtx.setTransform(1, 0, 0, 1, 0, 0); // [핵심 1] 1:1 디바이스 픽셀 전사 (DPR 중복 스케일링 완전 차단)
-              if (c === 0 && sy === 0 && dy === 0 && chunkCanvas.width === wetCanvas.width) {
-                // 단일 청크 1:1 원점 전사
-                chunkCtx.drawImage(wetCanvas, 0, 0);
-              } else if (sw > 0 && sh > 0 && dh > 0) {
-                chunkCtx.drawImage(wetCanvas, 0, sy, sw, sh, 0, dy, sw, dh);
+              chunkCtx.imageSmoothingEnabled = false;
+              chunkCtx.setTransform(1, 0, 0, 1, 0, 0); // [핵심 1] 1:1 디바이스 픽셀 Dirty-Rect 전사
+              if (dirty) {
+                chunkCtx.drawImage(
+                  wetCanvas,
+                  dirty.sx,
+                  dirty.sy,
+                  dirty.sw,
+                  dirty.sh,
+                  dirty.dx,
+                  dirty.dy,
+                  dirty.sw,
+                  dirty.sh,
+                );
+              } else {
+                const overlapH = overlapBottom - overlapTop;
+                const sy = Math.round((overlapTop - wetTop) * dpr);
+                const sh = Math.min(wetCanvas.height - sy, Math.round(overlapH * dpr));
+                const dy = Math.round((overlapTop - topY) * dpr);
+                const dh = Math.min(chunkCanvas.height - dy, Math.round(overlapH * dpr));
+                const sw = Math.min(wetCanvas.width, chunkCanvas.width);
+                if (sw > 0 && sh > 0 && dh > 0) {
+                  chunkCtx.drawImage(wetCanvas, 0, sy, sw, sh, 0, dy, sw, dh);
+                }
               }
               chunkCtx.restore();
             }
@@ -1243,11 +1304,24 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
             }
           }
 
-          // 4) 베이크 완료 직후 Active Canvas 만 단독 초기화
+          // 4) 베이크 완료 직후 Active Canvas 의 Dirty-Rect 영역만 초고속 초기화
           if (wetCanvas) {
             wetCanvas.style.opacity = '1';
             wetCanvas.style.mixBlendMode = '';
-            prepareWet(true);
+            const wr = prepareWet(false);
+            if (wr) {
+              const clearPad = Math.max(20, (finalStroke.size || 4) + 20);
+              const clearX = Math.max(0, Math.floor(sBounds.minX - clearPad));
+              const clearY = Math.max(wr.wetTop, Math.floor(sBounds.minY - clearPad));
+              const clearW = Math.max(1, Math.min(wr.pageW - clearX, Math.ceil(sBounds.maxX - clearX + clearPad)));
+              const clearH = Math.max(
+                1,
+                Math.min(wr.wetTop + wr.wetHeight - clearY, Math.ceil(sBounds.maxY - clearY + clearPad)),
+              );
+              wr.ctx.clearRect(clearX, clearY, clearW, clearH);
+            } else {
+              prepareWet(true);
+            }
           }
 
           if (allChunksBaked) {
@@ -1255,7 +1329,7 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
             lastBakedStrokeCount.current = session.strokes.getAll().length + 1;
           }
           session.strokes.addStroke(finalStroke);
-          updateChunkCount();
+          updateChunkCount(dims);
           reportDrawPerf(endChunk - startChunk + 1);
         } else if (wetCanvas) {
           wetCanvas.style.opacity = '1';
