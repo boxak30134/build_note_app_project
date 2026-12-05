@@ -7,6 +7,7 @@ import { NoteWorkspace } from '../src/components/NoteWorkspace';
 import {
   drawActiveStrokeWithPrediction,
   drawStroke,
+  getPenStrokeOptions,
   getStrokeOutlineCached,
   pencilPath,
 } from '../src/canvas/render';
@@ -173,11 +174,13 @@ describe('REQ_ink_performance_upgrade: 단일 통합 캔버스 저지연·고해
       return <InkCanvas session={session} viewportRef={ref} active />;
     }
 
-    render(<Harness />);
+    const { container } = render(<Harness />);
     await act(async () => {
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     });
     const baselineRenders = renderCount;
+    const wetCanvas = container.querySelector<HTMLCanvasElement>('[data-testid="ink-canvas-wet"]')!;
+    expect(wetCanvas).toBeTruthy();
 
     vi.mocked(staticCtx.fill).mockClear();
     vi.mocked(staticCtx.clearRect).mockClear();
@@ -186,6 +189,17 @@ describe('REQ_ink_performance_upgrade: 단일 통합 캔버스 저지연·고해
 
     act(() => {
       pageEl.dispatchEvent(makePenEvent('pointerdown', 40, 40));
+    });
+    // 1점 pointerdown 직후에도 rAF 대기 없이 ActiveCanvas 동기 렌더링 및 해상도/z-index 동기화
+    expect(activeCtx.clearRect).toHaveBeenCalledTimes(1);
+    expect(activeCtx.fill).toHaveBeenCalledTimes(1);
+    expect(wetCanvas.style.width).toBe('800px');
+    expect(wetCanvas.style.height).toBe('1200px');
+    expect(wetCanvas.width).toBe(1600);
+    expect(wetCanvas.height).toBe(2400);
+    expect(wetCanvas.style.zIndex).toBe('31');
+
+    act(() => {
       for (let i = 1; i <= 50; i++) {
         pageEl.dispatchEvent(
           makePenEvent('pointermove', 40 + i * 4, 40 + i * 2, {
@@ -199,18 +213,14 @@ describe('REQ_ink_performance_upgrade: 단일 통합 캔버스 저지연·고해
       }
     });
 
-    await act(async () => {
-      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-    });
-
-    // 드로잉 중 React 리렌더 0회 + 투명 오버레이 실시간 합성(desynchronized: false) + StaticCanvas 미접근 + pointerup 전 실시간 fill() 검증
+    // 드로잉 중 React 리렌더 0회 + desynchronized 미포함 { alpha: true } + StaticCanvas 미접근 + rAF 대기 없이 pointermove 당일 즉시 fill(51회) 검증
     expect(renderCount).toBe(baselineRenders);
     expect(wetCtxOpts.length).toBeGreaterThan(0);
-    expect(wetCtxOpts.every((o) => !o?.desynchronized)).toBe(true);
+    expect(wetCtxOpts.every((o) => Boolean(o) && !('desynchronized' in (o ?? {})) && o?.alpha === true)).toBe(true);
     expect(staticCtx.fill).not.toHaveBeenCalled();
     expect(staticCtx.clearRect).not.toHaveBeenCalled();
-    expect(activeCtx.clearRect).toHaveBeenCalled();
-    expect(activeCtx.fill).toHaveBeenCalled();
+    expect(activeCtx.clearRect).toHaveBeenCalledTimes(51);
+    expect(activeCtx.fill).toHaveBeenCalledTimes(51);
 
     act(() => {
       pageEl.dispatchEvent(makePenEvent('pointerup', 240, 140));
@@ -256,6 +266,24 @@ describe('REQ_ink_performance_upgrade: 단일 통합 캔버스 저지연·고해
     expect(ctx.fill).toHaveBeenCalledTimes(2);
     // 원본 스트로크 점 개수는 예측 점 렌더링 후에도 불변
     expect(stroke.points).toHaveLength(4);
+
+    // 진행 중(isComplete=false) 옵션은 last:false, start/end taper:0 으로 1~2점 초기 잉크도 즉시 노출
+    const liveOpts = getPenStrokeOptions(stroke, false, false);
+    expect(liveOpts.last).toBe(false);
+    expect(liveOpts.start?.taper).toBe(0);
+    expect(liveOpts.end?.taper).toBe(0);
+
+    const singleDotStroke: Stroke = {
+      id: 'pf-single-dot',
+      tool: 'pencil',
+      penType: 'brush',
+      color: '#1e293b',
+      size: 6,
+      points: [[50, 50, 0.5]],
+    };
+    const dotCtx = makeMockCtx();
+    drawStroke(dotCtx, singleDotStroke, { isComplete: false });
+    expect(dotCtx.fill).toHaveBeenCalledTimes(1);
   });
 
   it('3. activePointerIdRef 잠금 중 2손가락/휠/텍스트 상자 포인터 간섭을 차단하고 텍스트 상자 위를 가로질러 연속 필기한다', async () => {
