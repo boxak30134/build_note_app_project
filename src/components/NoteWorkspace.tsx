@@ -632,6 +632,15 @@ function LoadedWorkspace({
     };
 
     const onWheel = (e: WheelEvent) => {
+      if (
+        palmState.isPenDrawing ||
+        globalPalmRejectionState.isPenDrawing ||
+        viewport.classList.contains('is-inking')
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       stopInertia();
       if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();

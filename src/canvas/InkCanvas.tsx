@@ -67,6 +67,7 @@ interface Props {
   session: NoteSession;
   viewportRef: React.RefObject<HTMLDivElement | null>;
   active: boolean;
+  onDrawingLockChange?: (isLocked: boolean) => void;
 }
 
 /**
@@ -144,7 +145,9 @@ function getStrokesInYRange(session: NoteSession, minY: number, maxY: number): S
  * - Static Cache Layer (`canvasRef` / `chunkCanvasesRef`): 확정된 누적 필기 전용 (가시 영역 ±1 청크만 마운트).
  * - Active Stroke Layer (`wetRef`, 표준 2D 컴포지터 동기화): 현재 진행 중인 단일 활성 획 전용 캔버스.
  */
-export function InkCanvas({ session, viewportRef, active }: Props) {
+export function InkCanvas({ session, viewportRef, active, onDrawingLockChange }: Props) {
+  const onDrawingLockChangeRef = useRef(onDrawingLockChange);
+  onDrawingLockChangeRef.current = onDrawingLockChange;
   /** [Layer 1] Static Cache Canvas (Dry ink): 확정된 누적 필기 보관용 정적 비트맵 버퍼 */
   const canvasRef = useRef<HTMLCanvasElement>(null);
   /** [Layer 2] Active Canvas (Wet ink): 진행 중인 단일 펜 필기 전용 캔버스 */
@@ -921,6 +924,12 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
       }
 
       if (ui.readOnly || (!isDrawPointer(e) && !hardwareEraser) || effectiveTool === 'none') return;
+      // Excalidraw 방식 단일 포인터 잠금: 이미 다른 pointerId로 필기 중이면 보조 포인터 진입 차단
+      if (live.current !== null && live.current.pointerId !== e.pointerId) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       // S-Pen 필기 중에는 사이드바 썸네일 생성 큐를 즉시 일시 정지해 240Hz 프레임 드랍 원천 차단
@@ -928,6 +937,7 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
       // 2.3 제스처 판정 대기 차단: 호버 없이 바로 닿은 펜도 첫 샘플부터 스크롤 판정 지연 없이 필기
       viewport.style.touchAction = 'none';
       viewport.classList.add('is-inking');
+      onDrawingLockChangeRef.current?.(true);
       predicted.current = [];
       if (hasPredictedTailRef.current) {
         hasPredictedTailRef.current = false;
@@ -1109,6 +1119,7 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
       thumbnailPipeline.setPaused(false);
       // 필기 종료 즉시 뷰포트 터치 제스처·스크롤 즉각 복원
       viewport.style.touchAction = '';
+      onDrawingLockChangeRef.current?.(false);
       if (typeof viewport.hasPointerCapture === 'function' && viewport.hasPointerCapture(e.pointerId)) {
         try {
           viewport.releasePointerCapture(e.pointerId);
@@ -1347,11 +1358,25 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
       });
     };
 
+    const onLostPointerCapture = (e: PointerEvent) => {
+      if (live.current?.pointerId === e.pointerId) {
+        finish(e, true);
+      }
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (live.current !== null || palmState.isPenDrawing || globalPalmRejectionState.isPenDrawing) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+
     viewport.addEventListener('pointerdown', onPointerDown, { capture: true });
     viewport.addEventListener('pointermove', onPointerMove, { capture: true });
     viewport.addEventListener('pointerup', onUp, { capture: true });
     viewport.addEventListener('pointercancel', onCancel, { capture: true });
+    viewport.addEventListener('lostpointercapture', onLostPointerCapture);
     viewport.addEventListener('pointerleave', onLeave);
+    viewport.addEventListener('wheel', onWheel, { capture: true, passive: false });
     viewport.addEventListener('contextmenu', onContextMenu);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
@@ -1364,11 +1389,16 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
       wetFrame.current = 0;
       thumbnailPipeline.setPaused(false);
       viewport.classList.remove('is-lasso-dragging');
+      viewport.classList.remove('is-inking');
+      viewport.style.touchAction = '';
+      onDrawingLockChangeRef.current?.(false);
       viewport.removeEventListener('pointerdown', onPointerDown, { capture: true });
       viewport.removeEventListener('pointermove', onPointerMove, { capture: true });
       viewport.removeEventListener('pointerup', onUp, { capture: true });
       viewport.removeEventListener('pointercancel', onCancel, { capture: true });
+      viewport.removeEventListener('lostpointercapture', onLostPointerCapture);
       viewport.removeEventListener('pointerleave', onLeave);
+      viewport.removeEventListener('wheel', onWheel, { capture: true });
       viewport.removeEventListener('contextmenu', onContextMenu);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
