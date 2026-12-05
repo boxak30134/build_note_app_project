@@ -464,7 +464,10 @@ function LoadedWorkspace({
     };
 
     const onTouchStart = (e: TouchEvent) => {
-      if (palmState.isPenDrawing || globalPalmRejectionState.isPenDrawing) return;
+      if (palmState.isPenDrawing || globalPalmRejectionState.isPenDrawing || viewport.classList.contains('is-inking')) {
+        touchPinch = null;
+        return;
+      }
       // S-Pen(stylus) 터치는 핀치/패닝 판정에서 배제 — 펜 + 손바닥이 2-터치 줌으로 오인되지 않도록 한다
       const fingers = fingerTouchesOf(e.touches);
       if (fingers.length >= 2) {
@@ -479,8 +482,9 @@ function LoadedWorkspace({
     };
 
     const onTouchMove = (e: TouchEvent) => {
-      if (palmState.isPenDrawing || globalPalmRejectionState.isPenDrawing) {
+      if (palmState.isPenDrawing || globalPalmRejectionState.isPenDrawing || viewport.classList.contains('is-inking')) {
         touchPinch = null;
+        if (e.cancelable) e.preventDefault();
         return;
       }
       const fingers = fingerTouchesOf(e.touches);

@@ -487,8 +487,7 @@ export function drawIncrementalStrokeSegment(
       const wDelta = Math.abs(w1 - w0);
 
       if (i === 1) {
-        const segLen = Math.hypot(m2x - p1[0], m2y - p1[1]);
-        const steps = wDelta > 0.06 || segLen > 3.5 ? Math.min(6, Math.max(2, Math.ceil(segLen / 2.5))) : 1;
+        const steps = wDelta > 0.14 ? Math.min(4, Math.max(2, Math.ceil(wDelta / 0.12))) : 1;
         for (let s = 0; s < steps; s++) {
           const t0 = s / steps;
           const t1 = (s + 1) / steps;
@@ -501,11 +500,8 @@ export function drawIncrementalStrokeSegment(
           ctx.stroke();
         }
       } else {
-        const segLen = Math.hypot(m2x - m1x, m2y - m1y);
         const steps =
-          wDelta > 0.06 || segLen > 3.5
-            ? Math.min(8, Math.max(2, Math.ceil(Math.max(segLen / 2.2, wDelta / 0.08))))
-            : 1;
+          wDelta > 0.14 ? Math.min(5, Math.max(2, Math.ceil(wDelta / 0.12))) : 1;
         if (steps === 1) {
           ctx.lineWidth = (w0 + w1) * 0.5;
           ctx.beginPath();

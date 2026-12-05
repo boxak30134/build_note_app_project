@@ -151,8 +151,9 @@ export function DualInkCanvas({
     const activeCanvas = activeRef.current;
     if (!activeCanvas) return;
 
+    let cachedRect: DOMRect | null = null;
     const toLocal = (ev: PointerEvent) => {
-      const rect = activeCanvas.getBoundingClientRect();
+      const rect = cachedRect ?? activeCanvas.getBoundingClientRect();
       const scaleX = rect.width > 0 ? width / rect.width : 1;
       const scaleY = rect.height > 0 ? height / rect.height : 1;
       return {
@@ -172,11 +173,10 @@ export function DualInkCanvas({
         recordGlobalPenDown(Date.now());
       }
 
+      cachedRect = activeCanvas.getBoundingClientRect();
       currentStrokeRef.current = collectCoalescedInkPoints(e, toLocal);
       predictedPointsRef.current = [];
-      if (!rafIdRef.current) {
-        rafIdRef.current = requestAnimationFrame(renderActiveFrame);
-      }
+      renderActiveFrame();
     };
 
     const onPointerMove = (e: PointerEvent) => {
@@ -193,14 +193,13 @@ export function DualInkCanvas({
         currentStrokeRef.current.push(pt);
       }
       predictedPointsRef.current = collectPredictedInkPoints(e, toLocal);
-
-      if (!rafIdRef.current) {
-        rafIdRef.current = requestAnimationFrame(renderActiveFrame);
-      }
+      // 0-Frame 즉시 반영: rAF 대기 없이 현재 프레임에서 활성 캔버스에 바로 렌더링
+      renderActiveFrame();
     };
 
     const finishStroke = (e: PointerEvent) => {
       if (!releaseLock(e.pointerId, activeCanvas)) return;
+      cachedRect = null;
       e.preventDefault();
       e.stopPropagation();
       if (rafIdRef.current) {
