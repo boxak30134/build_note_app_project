@@ -15,10 +15,6 @@ export type CommandType =
   | 'annotation-add'
   | 'annotation-delete'
   | 'annotation-update'
-  | 'mode-switch'
-  | 'inkbox-add'
-  | 'inkbox-update'
-  | 'inkbox-delete'
   | 'composite-transaction';
 
 export interface HistoryCommand {

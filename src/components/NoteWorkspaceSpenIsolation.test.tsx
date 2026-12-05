@@ -42,7 +42,6 @@ function createMockRecord(id: string): NoteRecord {
     content: '<p>Isolation test</p>',
     markdown: 'Isolation test',
     plainText: 'Isolation test',
-    noteMode: 'drawing',
     strokes: [],
     annotations: [],
     encoding: 'utf-8',

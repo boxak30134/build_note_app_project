@@ -19,7 +19,6 @@ import {
   Trash2,
   ZoomIn,
   ZoomOut,
-  PenTool,
 } from 'lucide-react';
 import { useSettings, type Tool, PEN_TYPES, PALETTE_COLOR_NAMES } from '../store/settingsStore';
 import { PenSettingsPopup } from './PenSettingsPopup';
@@ -171,51 +170,6 @@ export function Toolbar() {
           <ZoomIn size={13} />
         </button>
       </div>
-      <div className="mx-1.5 h-6 w-px bg-slate-300" />
-      <div
-        data-testid="note-mode-toggle"
-        className="flex items-center gap-0.5 rounded-lg border border-slate-200 bg-white p-0.5"
-      >
-        <button
-          type="button"
-          data-testid="mode-btn-drawing"
-          disabled={!activeId}
-          className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
-            ui.noteMode === 'drawing'
-              ? 'bg-indigo-600 text-white shadow-sm'
-              : 'text-slate-600 hover:bg-slate-100'
-          }`}
-          onClick={() => getSession(activeId)?.switchNoteMode('drawing')}
-          title="드로잉 전용 모드로 전환 (전체 DualInkCanvas + 더블탭 텍스트 상자)"
-        >
-          드로잉
-        </button>
-        <button
-          type="button"
-          data-testid="mode-btn-text"
-          disabled={!activeId}
-          className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
-            ui.noteMode !== 'drawing'
-              ? 'bg-indigo-600 text-white shadow-sm'
-              : 'text-slate-600 hover:bg-slate-100'
-          }`}
-          onClick={() => getSession(activeId)?.switchNoteMode('text')}
-          title="텍스트 전용 모드로 전환 (네이티브 스크롤 + 국소 드로잉 박스)"
-        >
-          텍스트
-        </button>
-      </div>
-      {activeId && ui.noteMode !== 'drawing' && (
-        <button
-          type="button"
-          data-testid="insert-inkbox-btn"
-          className="ml-1 flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100"
-          onClick={() => getSession(activeId)?.addInkBox()}
-          title="텍스트 노트 안에 고해상도 국소 드로잉 박스(InkBox) 삽입"
-        >
-          <PenTool size={12} /> 드로잉 박스
-        </button>
-      )}
       <div className="flex-1" />
       <button
         className={`flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] ${mouseDraw ? 'bg-indigo-100 text-indigo-700' : 'text-slate-500 hover:bg-slate-200'}`}

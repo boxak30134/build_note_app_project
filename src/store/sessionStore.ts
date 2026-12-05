@@ -1,7 +1,6 @@
 import { create } from 'zustand';
 import type { Annotation } from '../features/annotations/types';
 import type { NoteTextObject } from '../core/text/textObjects';
-import type { InkBoxElement, NoteMode } from '../core/dualMode/types';
 import { createPage, DEFAULT_NOTE_ZOOM, type NotePage } from '../core/page/pageTypes';
 import type { LinkRecommendation } from '../services/offlineDocumentLinker';
 import type { GeminiResilienceStatus } from '../services/geminiResilience';
@@ -39,8 +38,6 @@ export interface SessionUI {
   /** 페이지 앵커 기반 독립형 텍스트 객체 목록 및 현재 편집 중인 텍스트 객체 ID */
   textObjects: NoteTextObject[];
   editingTextObjectId: string | null;
-  noteMode: NoteMode;
-  inkBoxes: InkBoxElement[];
   lassoIds: string[];
   moveMode: boolean;
   citations: PendingCitation[];
@@ -68,8 +65,6 @@ const emptySession = (): SessionUI => ({
   annotationAiStatus: {},
   textObjects: [],
   editingTextObjectId: null,
-  noteMode: 'text',
-  inkBoxes: [],
   lassoIds: [],
   moveMode: false,
   citations: [],
