@@ -63,14 +63,14 @@ const TOOLS: Array<{ id: Tool; icon: React.ReactNode; label: string }> = [
 
 /** 툴바: [펜][형광펜][지우개][올가미] | [빨주노초파남보 검정][🎨 RGB] | [↶][↷] */
 export function Toolbar() {
-  const { tool, setTool, zoomMode, setZoomMode, mouseDraw, set, penSize, highlighterSize, eraserSize, penType } = useSettings();
+  const { tool, setTool, mouseDraw, set, penSize, highlighterSize, eraserSize, penType } = useSettings();
   const [penPopupOpen, setPenPopupOpen] = useState(false);
   const activeId = useTabs((s) => s.activeTabId);
   const ui = useSessionUI(activeId);
   const activePenDef = PEN_TYPES.find((p) => p.id === penType);
 
   const pickTool = (t: Tool) => {
-    if (t === 'pencil' && tool === 'pencil' && !zoomMode) {
+    if (t === 'pencil' && tool === 'pencil') {
       setPenPopupOpen((o) => !o);
       return;
     }
@@ -89,7 +89,7 @@ export function Toolbar() {
           return (
             <div key={t.id} className="relative flex items-center">
               <button
-                className={`tool-btn ${tool === t.id && !zoomMode ? 'tool-active' : ''}`}
+                className={`tool-btn ${tool === t.id ? 'tool-active' : ''}`}
                 onClick={() => pickTool(t.id)}
                 title={tool === 'pencil' ? `펜: ${activePenDef?.name} (클릭하여 펜 설정 열기)` : t.label}
                 data-testid="tool-pen-btn"
@@ -112,7 +112,7 @@ export function Toolbar() {
           );
         }
         return (
-          <button key={t.id} className={`tool-btn ${tool === t.id && !zoomMode ? 'tool-active' : ''}`} onClick={() => pickTool(t.id)} title={t.label}>
+          <button key={t.id} className={`tool-btn ${tool === t.id ? 'tool-active' : ''}`} onClick={() => pickTool(t.id)} title={t.label}>
             {t.icon}
           </button>
         );
@@ -139,22 +139,6 @@ export function Toolbar() {
       <PageFormatControls activeId={activeId} />
       <div className="mx-1.5 h-6 w-px bg-slate-300" />
       <div className="flex items-center gap-0.5 rounded-lg border border-slate-200 bg-white px-1 py-0.5" data-testid="zoom-controls">
-        <button
-          type="button"
-          data-testid="zoom-mode-btn"
-          aria-pressed={zoomMode}
-          className={`flex h-6 items-center gap-1 rounded px-1.5 text-[11px] font-medium transition ${
-            zoomMode ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100'
-          }`}
-          onClick={() => {
-            setPenPopupOpen(false);
-            setZoomMode(!zoomMode);
-          }}
-          title="Zoom 모드 토글 (켜짐: 손가락 핀치·휠 확대/축소 가능, 필기·타이핑 시 자동 차단)"
-        >
-          <ZoomIn size={12} /> Zoom
-        </button>
-        <div className="mx-0.5 h-4 w-px bg-slate-200" />
         <button
           type="button"
           data-testid="zoom-out-btn"

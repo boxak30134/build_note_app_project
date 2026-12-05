@@ -133,8 +133,6 @@ export class ThumbnailPipeline {
   private evictedNoteIds = new Set<string>();
   private listeners = new Set<CacheChangeListener>();
   private pauseListeners = new Set<(paused: boolean) => void>();
-  private activeCancelPdfRender: (() => void) | null = null;
-  private activeTargetNoteId: string | null = null;
 
   private keyOf(noteId: string, pageNumber: number) {
     return `${noteId}::${pageNumber}`;
@@ -161,9 +159,6 @@ export class ThumbnailPipeline {
   setPaused(paused: boolean) {
     if (this.paused === paused) return;
     this.paused = paused;
-    if (paused) {
-      this.activeCancelPdfRender?.();
-    }
     this.pauseListeners.forEach((fn) => fn(paused));
     if (!paused && this.queue.length > 0 && !this.running) {
       void this.drainQueue();
@@ -203,9 +198,6 @@ export class ThumbnailPipeline {
 
   evictNote(noteId: string) {
     this.evictedNoteIds.add(noteId);
-    if (this.activeTargetNoteId === noteId) {
-      this.activeCancelPdfRender?.();
-    }
     const map = this.caches.get(noteId);
     if (map) {
       map.forEach((entry) => this.releaseEntry(entry));
@@ -247,22 +239,10 @@ export class ThumbnailPipeline {
 
   private async renderSingleTarget(target: ThumbnailRenderTarget): Promise<void> {
     if (typeof document === 'undefined') return;
-    if (this.paused || this.evictedNoteIds.has(target.noteId)) {
-      if (this.paused && !this.evictedNoteIds.has(target.noteId)) {
-        const k = this.keyOf(target.noteId, target.pageNumber);
-        if (!this.queuedKeys.has(k) && !this.getCachedUrl(target.noteId, target.pageNumber)) {
-          this.queuedKeys.add(k);
-          this.queue.unshift(target);
-        }
-      }
-      return;
-    }
     const renderStart = perfNow();
     let totalYieldMs = 0;
-    let totalAsyncWaitMs = 0;
     let strokeCount = 0;
     let aborted = false;
-    this.activeTargetNoteId = target.noteId;
     try {
       const dims = getPageDimensions(target.size ?? 'A4', target.orientation ?? 'portrait');
       const thumbW = THUMBNAIL_TARGET_WIDTH;
@@ -275,32 +255,13 @@ export class ThumbnailPipeline {
 
       let renderedBg = false;
       if (target.pdfSrc && (target.pdfPage ?? target.pageNumber) > 0) {
-        const pdfAsyncStart = perfNow();
         renderedBg = await pdfZoomRenderer.renderThumbnailPage({
           noteId: target.noteId,
           pdfSrc: target.pdfSrc,
           pageNumber: target.pdfPage || target.pageNumber,
           canvas,
           targetWidth: thumbW,
-          shouldAbort: () => this.paused || this.evictedNoteIds.has(target.noteId),
-          onCancelReady: (cancel) => {
-            this.activeCancelPdfRender = cancel;
-          },
         });
-        totalAsyncWaitMs += perfNow() - pdfAsyncStart;
-        if (this.paused || this.evictedNoteIds.has(target.noteId)) {
-          canvas.width = 0;
-          canvas.height = 0;
-          if (this.paused && !this.evictedNoteIds.has(target.noteId)) {
-            const k = this.keyOf(target.noteId, target.pageNumber);
-            if (!this.queuedKeys.has(k) && !this.getCachedUrl(target.noteId, target.pageNumber)) {
-              this.queuedKeys.add(k);
-              this.queue.unshift(target);
-            }
-          }
-          aborted = true;
-          return;
-        }
       }
 
       const strokes = target.getStrokesForPage(target.pageNumber);
@@ -330,7 +291,7 @@ export class ThumbnailPipeline {
           ctx.save();
           ctx.scale(scale, scale);
           for (let i = 0; i < strokes.length; i++) {
-            drawStroke(ctx, strokes[i], { isComplete: true });
+            drawStroke(ctx, strokes[i]);
             if (i + 1 < strokes.length && (i + 1) % THUMBNAIL_STROKE_YIELD_BATCH === 0) {
               ctx.restore();
               const y0 = perfNow();
@@ -357,9 +318,7 @@ export class ThumbnailPipeline {
         }
       }
 
-      const webpStart = perfNow();
       const entry = await canvasToWebpThumbnailUrl(canvas);
-      totalAsyncWaitMs += perfNow() - webpStart;
       if (!entry) return;
 
       let noteMap = this.caches.get(target.noteId);
@@ -372,15 +331,13 @@ export class ThumbnailPipeline {
       noteMap.set(target.pageNumber, entry);
       this.listeners.forEach((fn) => fn(target.noteId, target.pageNumber));
     } finally {
-      this.activeCancelPdfRender = null;
-      this.activeTargetNoteId = null;
       if (!aborted) {
         const hasPdf = Boolean(target.pdfSrc);
         const thresholdMs = hasPdf ? THUMBNAIL_PDF_RENDER_STALL_MS : THUMBNAIL_RENDER_STALL_MS;
         reportPerfStall(
           'pdf',
           'thumbnail_render_stall',
-          Math.max(0, perfNow() - renderStart - totalYieldMs - totalAsyncWaitMs),
+          perfNow() - renderStart - totalYieldMs,
           thresholdMs,
           {
             pageNumber: target.pageNumber,
@@ -403,7 +360,7 @@ export class ThumbnailPipeline {
         if (this.getCachedUrl(next.noteId, next.pageNumber)) continue;
         await this.renderSingleTarget(next);
         // 메인 스레드/S-Pen 입력에 제어권을 양보
-        await new Promise((r) => setTimeout(r, 16));
+        await new Promise((r) => setTimeout(r, 0));
       }
     } finally {
       this.running = false;

@@ -109,8 +109,6 @@ export interface SettingsState {
   customColor: string;
   /** 사용자 지정 RGB 색상 활성화 여부 */
   isCustomColorActive: boolean;
-  /** 줌 모드 활성화 여부 (true일 때만 손가락 핀치/Ctrl+휠 줌 허용, 필기·타이핑 중 false) */
-  zoomMode: boolean;
   /** 데스크톱 테스트용: 마우스로도 필기 */
   mouseDraw: boolean;
   penSize: number;
@@ -156,7 +154,6 @@ export interface SettingsState {
   setPenType: (type: PenType) => void;
   setAutoStraighten: (enabled: boolean) => void;
   setTool: (t: Tool) => void;
-  setZoomMode: (enabled: boolean) => void;
   setDocFormat: (mode: DocFormatMode) => void;
   setDefaultPaperSize: (size: PaperSizeId) => void;
   setDefaultPageStyle: (style: PageStyleId) => void;
@@ -185,7 +182,6 @@ export const useSettings = create<SettingsState>()(
       autoStraighten: false,
       customColor: '#E11D48',
       isCustomColorActive: false,
-      zoomMode: false,
       mouseDraw: false,
       penSize: 4,
       highlighterSize: 18,
@@ -237,8 +233,7 @@ export const useSettings = create<SettingsState>()(
         })),
       setPenType: (penType) => set({ penType }),
       setAutoStraighten: (autoStraighten) => set({ autoStraighten }),
-      setTool: (t) => set({ tool: t, zoomMode: false }),
-      setZoomMode: (zoomMode) => set({ zoomMode }),
+      setTool: (t) => set({ tool: t }),
       setDocFormat: (docFormat) => set({ docFormat }),
       setDefaultPaperSize: (defaultPaperSize) => set({ defaultPaperSize }),
       setDefaultPageStyle: (defaultPageStyle) => set({ defaultPageStyle }),
