@@ -173,10 +173,11 @@ self.onmessage = (ev: MessageEvent<InkWorkerInMessage>) => {
         offscreen.width = Math.max(1, msg.pixelW);
         offscreen.height = Math.max(1, msg.pixelH);
         const gl = offscreen.getContext('webgl2', {
-          desynchronized: true,
+          desynchronized: false,
           alpha: true,
           antialias: true,
           premultipliedAlpha: true,
+          preserveDrawingBuffer: true,
         } as WebGLContextAttributes) as WebGL2RenderingContext | null;
         if (gl) {
           glRenderer = WebGL2InkRenderer.create(gl);
@@ -189,7 +190,7 @@ self.onmessage = (ev: MessageEvent<InkWorkerInMessage>) => {
           });
         } else {
           ctx2d = offscreen.getContext('2d', {
-            desynchronized: true,
+            desynchronized: false,
             alpha: true,
           }) as OffscreenCanvasRenderingContext2D | null;
           backend = '2d';

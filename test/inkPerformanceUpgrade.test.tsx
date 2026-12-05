@@ -111,7 +111,7 @@ describe('REQ_ink_performance_upgrade: 단일 통합 캔버스 저지연·고해
     useSettings.setState({ tool: 'pencil', mouseDraw: false, penSize: 4, autoStraighten: false });
   });
 
-  it('1. ActiveCanvas는 desynchronized: true로 초기화되고 50회 pointermove 및 coalesced/predicted 처리 중 React 리렌더가 0회다', async () => {
+  it('1. ActiveCanvas는 투명 오버레이 실시간 합성을 유지하며 50회 pointermove 및 coalesced/predicted 처리 중 React 리렌더가 0회다', async () => {
     useSettings.setState({ tool: 'pencil', penSize: 4, autoStraighten: false, mouseDraw: false });
     const history = new CompositeHistoryManager();
     const strokes = new StrokeStore(history, []);
@@ -203,9 +203,10 @@ describe('REQ_ink_performance_upgrade: 단일 통합 캔버스 저지연·고해
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     });
 
-    // 드로잉 중 React 리렌더 0회 + desynchronized: true + StaticCanvas 미접근 검증
+    // 드로잉 중 React 리렌더 0회 + 투명 오버레이 실시간 합성(desynchronized: false) + StaticCanvas 미접근 + pointerup 전 실시간 fill() 검증
     expect(renderCount).toBe(baselineRenders);
-    expect(wetCtxOpts.some((o) => Boolean(o?.desynchronized))).toBe(true);
+    expect(wetCtxOpts.length).toBeGreaterThan(0);
+    expect(wetCtxOpts.every((o) => !o?.desynchronized)).toBe(true);
     expect(staticCtx.fill).not.toHaveBeenCalled();
     expect(staticCtx.clearRect).not.toHaveBeenCalled();
     expect(activeCtx.clearRect).toHaveBeenCalled();

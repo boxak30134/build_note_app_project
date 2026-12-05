@@ -255,13 +255,10 @@ export class WebGL2InkRenderer {
     gl.enableVertexAttribArray(this.aPosLoc);
     gl.vertexAttribPointer(this.aPosLoc, 2, gl.FLOAT, false, 0, 0);
 
-    const isHighlighter = stroke.tool === 'highlighter';
-    const [r, g, b, a] = parseHexRgba(stroke.color, isHighlighter ? 0.35 : 1.0);
-    if (isHighlighter) {
-      gl.blendFunc(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA);
-    } else {
-      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    }
+    // 투명 오버레이 백버퍼(alpha=0)에서 DST_COLOR 곱셈 시 픽셀이 소실되는 문제를 막기 위해
+    // 일반/형광펜 모두 표준 프리멀티플라이드 알파로 그리고, 형광펜 opacity(0.35)·multiply는 CSS 레이어가 합성한다
+    const [r, g, b, a] = parseHexRgba(stroke.color, 1.0);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
     if (this.uResolutionLoc) gl.uniform2f(this.uResolutionLoc, this.logicalW, this.logicalH);
     if (this.uOffsetYLoc) gl.uniform1f(this.uOffsetYLoc, offsetY);

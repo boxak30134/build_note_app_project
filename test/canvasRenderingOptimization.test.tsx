@@ -295,10 +295,10 @@ describe('REQ_canvas_rendering_optimization: 2-레이어 분리 · ±1 청크 �
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     });
 
-    // ActiveCanvas(wet)가 { desynchronized: true } 컨텍스트로 단일 활성 획만 RAF에서 다시 그려야 함
+    // ActiveCanvas(wet)가 투명 오버레이 실시간 가시성을 위해 desynchronized: false 합성 컨텍스트로 단일 활성 획만 RAF에서 다시 그려야 함
     expect(wetGetContextArgs.length).toBeGreaterThan(0);
     expect(
-      wetGetContextArgs.some((args) => Boolean((args[1] as CanvasRenderingContext2DSettings | undefined)?.desynchronized)),
+      wetGetContextArgs.every((args) => !((args[1] as CanvasRenderingContext2DSettings | undefined)?.desynchronized)),
     ).toBe(true);
     expect(wet.ctx.fill).toHaveBeenCalled();
     expect(wet.ctx.clearRect).toHaveBeenCalled();

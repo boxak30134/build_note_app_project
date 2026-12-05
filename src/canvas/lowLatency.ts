@@ -7,9 +7,9 @@ import type { Point, StrokePoint } from '../core/geometry/geometry';
  * - 2.4 Midpoint Quadratic Bezier 보간
  */
 
-/** 투명 오버레이(Layer 2) 캔버스용: 노트 본문이 비쳐야 하므로 alpha 는 유지한다 */
+/** 투명 오버레이(Layer 2) 캔버스용: Windows Chromium/WebView 에서 desynchronized:true 가 pointerup 전 합성을 누락하는 버그를 막기 위해 표준 합성(desynchronized:false) 유지 */
 export const OVERLAY_CONTEXT_OPTIONS: CanvasRenderingContext2DSettings = {
-  desynchronized: true,
+  desynchronized: false,
   alpha: true,
   willReadFrequently: false,
 };
