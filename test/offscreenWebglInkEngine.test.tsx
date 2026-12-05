@@ -204,7 +204,7 @@ describe('REQ_offscreen_webgl_ink_engine: Dedicated Worker(OffscreenCanvas) + We
       },
       0,
     );
-    expect(gl.blendFunc).toHaveBeenCalledWith(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA);
+    expect(gl.blendFunc).toHaveBeenCalledWith(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
     renderer!.renderPolyline(
       [

@@ -293,12 +293,14 @@ export function InkCanvas({ session, viewportRef, active, onDrawingLockChange }:
       if (!canvas || !dims) return null;
       const { pageW, pageH, dpr, z, viewport } = dims;
 
+      const maxWetLogicalH = Math.max(CHUNK_HEIGHT, Math.floor(8000 / dpr));
+      const winH = Math.min(CHUNK_HEIGHT * 2, maxWetLogicalH);
       let wetTop = 0;
       let wetHeight = pageH;
-      if (pageH > CHUNK_HEIGHT * 2) {
+      if (pageH > winH) {
         const vTopPage = viewport.scrollTop / (z > 0 ? z : 1);
-        wetTop = Math.max(0, Math.floor(vTopPage / CHUNK_HEIGHT) * CHUNK_HEIGHT);
-        wetHeight = Math.min(pageH - wetTop, CHUNK_HEIGHT * 2);
+        wetTop = Math.max(0, Math.min(pageH - winH, Math.floor(vTopPage / CHUNK_HEIGHT) * CHUNK_HEIGHT));
+        wetHeight = Math.min(pageH - wetTop, winH);
       }
 
       const w = Math.max(1, Math.round(pageW * dpr));
