@@ -199,8 +199,8 @@ export function InkCanvas({ session, viewportRef, active }: Props) {
       viewport.clientHeight > 0 ? viewport.clientHeight : viewport.getBoundingClientRect().height;
 
     const rawDpr = window.devicePixelRatio || 1;
-    // 1x~1.5x 화면에서도 대각선 계단 현상을 막기 위해 최소 2.0x 슈퍼샘플링(최대 3.0x) 유지
-    const dpr = Math.min(Math.max(rawDpr, 2.0), 3.0);
+    // 1x~1.5x 화면 및 확대(zoom > 1) 상태에서도 대각선 계단 현상을 막기 위해 2.0x~3.0x 동적 슈퍼샘플링 유지
+    const dpr = Math.min(Math.max(rawDpr * Math.min(Math.max(z, 1), 1.5), 2.0), 3.0);
     return { pageW, pageH, dpr, z, viewport, viewportHeight, page };
   }, [session, viewportRef]);
 
@@ -413,7 +413,7 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
       ctx.save();
       ctx.translate(offset.x, offset.y);
       for (const s of selectedStrokes) {
-        drawStroke(ctx, s);
+        drawStroke(ctx, s, { isComplete: true });
       }
       drawSelectionBoundingBox(ctx, bounds);
       ctx.restore();
@@ -509,7 +509,7 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
       for (const s of allStrokes) {
         if (excludedIds && excludedIds.has(s.id)) continue;
         if (!intersects(cachedBounds(s), view)) continue;
-        drawStroke(ctx, s);
+        drawStroke(ctx, s, { isComplete: true });
       }
     },
     [prepareChunk],
@@ -1109,11 +1109,13 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
             return;
           }
 
-          // 2) 미렌더링 잔여 점이 있으면 Active Canvas 에 마저 증분 렌더링
-          if (wetCanvas && l.lastRenderedIndex < finalStroke.points.length) {
+          // 2) 미렌더링 잔여 점이 있으면 Active Canvas 에 마저 증분 렌더링 + 끝꼬리 완성
+          if (wetCanvas) {
             const wr = prepare(wetCanvas, false);
             if (wr) {
-              l.lastRenderedIndex = drawIncrementalStrokeSegment(wr.ctx, finalStroke, l.lastRenderedIndex);
+              l.lastRenderedIndex = drawIncrementalStrokeSegment(wr.ctx, finalStroke, l.lastRenderedIndex, {
+                isComplete: true,
+              });
             }
           }
 
@@ -1175,7 +1177,7 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
             // [핵심 2] desynchronized 하드웨어 오버레이 캔버스에서 drawImage가 빈 백버퍼를 복사하는 브라우저/WebView 환경을 방어하기 위해
             // 논리 좌표계(prepareChunk)에서 벡터 스트로크(drawStroke)도 확정 렌더링하여 획 증발을 100% 원천 차단
             if (cr) {
-              drawStroke(cr.ctx, finalStroke);
+              drawStroke(cr.ctx, finalStroke, { isComplete: true });
             }
           }
 

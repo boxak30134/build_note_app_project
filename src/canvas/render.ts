@@ -144,10 +144,10 @@ export function drawStroke(
   if (stroke.tool === 'highlighter') {
     ctx.globalAlpha = opts.faded ? 0.12 : 0.35;
     ctx.globalCompositeOperation = 'multiply';
-    drawIncrementalStrokeSegment(ctx, stroke, 0);
+    drawIncrementalStrokeSegment(ctx, stroke, 0, { isComplete: opts.isComplete });
   } else {
     if (opts.faded) ctx.globalAlpha = 0.2;
-    drawIncrementalStrokeSegment(ctx, stroke, 0);
+    drawIncrementalStrokeSegment(ctx, stroke, 0, { isComplete: opts.isComplete });
   }
   ctx.restore();
 }
@@ -183,11 +183,31 @@ function appendSmoothedStep(
   const rx = rawPts[i][0];
   const ry = rawPts[i][1];
   const rp = rawPts[i][2] ?? 0.5;
-  const dist = Math.hypot(rx - prev[0], ry - prev[1]);
-  const alpha = Math.min(0.92, baseAlpha + Math.min(0.32, dist / 45));
+  const dx = rx - prev[0];
+  const dy = ry - prev[1];
+  const dist = Math.hypot(dx, dy);
+
+  let alpha = Math.min(0.92, baseAlpha + Math.min(0.32, dist / 45));
+  if (i >= 2 && dist > 0.4) {
+    const anchor = smoothed[Math.max(0, i - 3)];
+    const vx = prev[0] - anchor[0];
+    const vy = prev[1] - anchor[1];
+    const vLen = Math.hypot(vx, vy);
+    if (vLen > 1.2) {
+      const cosTheta = (vx * dx + vy * dy) / (vLen * dist);
+      if (cosTheta < 0.35) {
+        // 의도적인 직각/예각 모서리(ㄱ, ㄴ, 4, 7 등)는 뭉개지지 않도록 반응성을 높임
+        alpha = Math.max(alpha, 0.86);
+      } else if (cosTheta > 0.72 && dist < 8) {
+        // 완만한 직선·대각선의 미세 디지타이저 지터는 더 강하게 정제
+        alpha = Math.max(0.32, baseAlpha * 0.84 + Math.min(0.24, dist / 50));
+      }
+    }
+  }
+
   smoothed.push([
-    prev[0] + (rx - prev[0]) * alpha,
-    prev[1] + (ry - prev[1]) * alpha,
+    prev[0] + dx * alpha,
+    prev[1] + dy * alpha,
     prev[2] + (rp - prev[2]) * 0.65,
   ]);
 }
@@ -251,7 +271,8 @@ function computeWidthAtStep(
   }
 
   const targetW = Math.max(0.7, baseSize * rawScale);
-  return prevW + (targetW - prevW) * 0.58;
+  const damp = penType === 'fountain-sharp' || penType === 'brush' ? 0.66 : 0.58;
+  return prevW + (targetW - prevW) * damp;
 }
 
 /**
@@ -365,14 +386,32 @@ function evalQuadraticAt(
  *   대각선 계단 현상과 깜빡임을 동시에 차단한다.
  * @returns 렌더링 완료된 최신 점 개수 (다음 호출의 fromIndex)
  */
+function getTailEndScale(penType: Stroke['penType']): number {
+  switch (penType) {
+    case 'brush':
+      return 0.2;
+    case 'fountain-sharp':
+      return 0.28;
+    case 'pencil':
+      return 0.62;
+    case 'fountain-flat':
+      return 0.78;
+    case 'ballpoint':
+    default:
+      return 0.9;
+  }
+}
+
 export function drawIncrementalStrokeSegment(
   ctx: CanvasRenderingContext2D,
   stroke: Stroke,
   fromIndex: number,
+  opts: { isComplete?: boolean } = {},
 ): number {
   const rawPts = stroke.points;
   const n = rawPts.length;
-  if (n === 0 || fromIndex >= n) return n;
+  const isComplete = Boolean(opts.isComplete);
+  if (n === 0 || (fromIndex >= n && !isComplete)) return n;
 
   const { smoothed: pts, widths } = getIncrementalStrokeGeometry(stroke);
 
@@ -389,10 +428,10 @@ export function drawIncrementalStrokeSegment(
     ctx.lineCap = 'butt';
     ctx.lineJoin = 'miter';
     ctx.beginPath();
-    if (n === 1) {
+    if (n === 1 && fromIndex === 0) {
       ctx.moveTo(pts[0][0], pts[0][1]);
       ctx.lineTo(pts[0][0] + 0.01, pts[0][1]);
-    } else {
+    } else if (n >= 2) {
       const startIdx = Math.max(1, fromIndex);
       for (let i = startIdx; i < n; i++) {
         const p0 = pts[Math.max(0, i - 2)];
@@ -409,6 +448,14 @@ export function drawIncrementalStrokeSegment(
           ctx.moveTo(m1x, m1y);
           ctx.quadraticCurveTo(p1[0], p1[1], m2x, m2y);
         }
+      }
+      if (isComplete) {
+        const lastPrev = pts[n - 2];
+        const lastEnd = pts[n - 1];
+        const tailStartX = (lastPrev[0] + lastEnd[0]) * 0.5;
+        const tailStartY = (lastPrev[1] + lastEnd[1]) * 0.5;
+        ctx.moveTo(tailStartX, tailStartY);
+        ctx.lineTo(lastEnd[0], lastEnd[1]);
       }
     }
     ctx.stroke();
@@ -441,11 +488,13 @@ export function drawIncrementalStrokeSegment(
 
       if (i === 1) {
         const segLen = Math.hypot(m2x - p1[0], m2y - p1[1]);
-        const steps = wDelta > 0.14 || segLen > 6 ? Math.min(3, Math.max(2, Math.ceil(segLen / 4))) : 1;
+        const steps = wDelta > 0.06 || segLen > 3.5 ? Math.min(6, Math.max(2, Math.ceil(segLen / 2.5))) : 1;
         for (let s = 0; s < steps; s++) {
           const t0 = s / steps;
           const t1 = (s + 1) / steps;
-          ctx.lineWidth = w0 + (w1 - w0) * ((t0 + t1) * 0.5);
+          const tm = (t0 + t1) * 0.5;
+          const eased = tm * tm * (3 - 2 * tm);
+          ctx.lineWidth = w0 + (w1 - w0) * eased;
           ctx.beginPath();
           ctx.moveTo(p1[0] + (m2x - p1[0]) * t0, p1[1] + (m2y - p1[1]) * t0);
           ctx.lineTo(p1[0] + (m2x - p1[0]) * t1, p1[1] + (m2y - p1[1]) * t1);
@@ -454,8 +503,8 @@ export function drawIncrementalStrokeSegment(
       } else {
         const segLen = Math.hypot(m2x - m1x, m2y - m1y);
         const steps =
-          wDelta > 0.12 || segLen > 5
-            ? Math.min(4, Math.max(2, Math.ceil(Math.max(segLen / 3.5, wDelta / 0.15))))
+          wDelta > 0.06 || segLen > 3.5
+            ? Math.min(8, Math.max(2, Math.ceil(Math.max(segLen / 2.2, wDelta / 0.08))))
             : 1;
         if (steps === 1) {
           ctx.lineWidth = (w0 + w1) * 0.5;
@@ -468,18 +517,44 @@ export function drawIncrementalStrokeSegment(
             const t0 = s / steps;
             const t1 = (s + 1) / steps;
             const tm = (t0 + t1) * 0.5;
+            const eased = tm * tm * (3 - 2 * tm);
             const [sx, sy] = evalQuadraticAt(m1x, m1y, p1[0], p1[1], m2x, m2y, t0);
             const [ex, ey] = evalQuadraticAt(m1x, m1y, p1[0], p1[1], m2x, m2y, t1);
             // 서브구간 중점(tm)을 통과하도록 2차 베지어 제어점 역산: ctrl = 2*B(tm) - 0.5*(B(t0)+B(t1))
             const [mx, my] = evalQuadraticAt(m1x, m1y, p1[0], p1[1], m2x, m2y, tm);
             const cx = 2 * mx - 0.5 * (sx + ex);
             const cy = 2 * my - 0.5 * (sy + ey);
-            ctx.lineWidth = w0 + (w1 - w0) * tm;
+            ctx.lineWidth = w0 + (w1 - w0) * eased;
             ctx.beginPath();
             ctx.moveTo(sx, sy);
             ctx.quadraticCurveTo(cx, cy, ex, ey);
             ctx.stroke();
           }
+        }
+      }
+    }
+
+    // 필기 확정(isComplete) 시 누락되었던 마지막 중점(m_{n-1}) -> 실제 끝점(pts[n-1]) 구간을 펜별 자연 테이퍼로 마무리
+    if (isComplete && n >= 2) {
+      const lastPrev = pts[n - 2];
+      const lastEnd = pts[n - 1];
+      const tailStartX = (lastPrev[0] + lastEnd[0]) * 0.5;
+      const tailStartY = (lastPrev[1] + lastEnd[1]) * 0.5;
+      const tailLen = Math.hypot(lastEnd[0] - tailStartX, lastEnd[1] - tailStartY);
+      if (tailLen > 0.15) {
+        const wStart = widths[n - 1];
+        const wEnd = Math.max(0.5, wStart * getTailEndScale(stroke.penType));
+        const tailSteps = tailLen > 4 ? 3 : 2;
+        for (let s = 0; s < tailSteps; s++) {
+          const t0 = s / tailSteps;
+          const t1 = (s + 1) / tailSteps;
+          const tm = (t0 + t1) * 0.5;
+          const eased = tm * tm * (3 - 2 * tm);
+          ctx.lineWidth = wStart + (wEnd - wStart) * eased;
+          ctx.beginPath();
+          ctx.moveTo(tailStartX + (lastEnd[0] - tailStartX) * t0, tailStartY + (lastEnd[1] - tailStartY) * t0);
+          ctx.lineTo(tailStartX + (lastEnd[0] - tailStartX) * t1, tailStartY + (lastEnd[1] - tailStartY) * t1);
+          ctx.stroke();
         }
       }
     }
