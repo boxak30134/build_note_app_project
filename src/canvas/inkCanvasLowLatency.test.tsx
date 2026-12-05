@@ -3,7 +3,7 @@ import { createRef } from 'react';
 import { render, cleanup, act } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { InkCanvas, CHUNK_HEIGHT } from './InkCanvas';
-import { drawStroke } from './render';
+import { drawIncrementalStrokeSegment, drawStroke } from './render';
 import { CompositeHistoryManager } from '../core/history/CompositeHistoryManager';
 import { StrokeStore, type Stroke } from '../core/strokes/StrokeStore';
 import { useSettings } from '../store/settingsStore';
@@ -314,16 +314,15 @@ describe('InkCanvas 저지연 필기 파이프라인', () => {
     act(() => pen(viewport, 'pointermove', { clientX: 40, clientY: 25 }));
     act(() => pen(viewport, 'pointermove', { clientX: 60, clientY: 30 }));
 
-    // 필기 도중에는 하단 Committed(Static) Canvas clearRect 가 0회여야 하며 Active Canvas(wetCtx)에서만 단일 획을 갱신함
+    // 필기 도중에는 Active Canvas(wetCtx)와 Committed Canvas(committedCtx) 모두 clearRect 가 0회여야 함
+    expect(wetCtx.clearRect).not.toHaveBeenCalled();
     expect(committedCtx.clearRect).not.toHaveBeenCalled();
-
-    vi.mocked(wetCtx.clearRect).mockClear();
 
     // 2. pointerup 시 Committed Canvas 는 clearRect 없이 drawImage 로 베이크되고, Active Canvas 만 1회 비워짐
     act(() => pen(viewport, 'pointerup', { clientX: 80, clientY: 35 }));
     expect(committedCtx.clearRect).not.toHaveBeenCalled();
     expect(committedCtx.drawImage).toHaveBeenCalledTimes(1);
-    expect(wetCtx.clearRect).toHaveBeenCalled();
+    expect(wetCtx.clearRect).toHaveBeenCalledTimes(1);
     expect(strokes.getAll()).toHaveLength(1);
 
     // 3. 지우개 모드로 전환 후 획이 없는 빈 공간에 지우개가 닿았을 때 Committed Canvas 가 불필요하게 clearRect 되지 않음
@@ -373,13 +372,18 @@ describe('InkCanvas 저지연 필기 파이프라인', () => {
       ],
     };
 
-    // A: 실시간 ActiveCanvas 와 동일한 옵션(isComplete: false)으로 perfect-freehand 외곽선 렌더
+    // A: 실시간 필기처럼 1점씩 추가하며 drawIncrementalStrokeSegment 호출
     const liveRec = recordOps();
-    drawStroke(liveRec.ctx, fullStroke, { isComplete: false });
+    const growing: Stroke = { ...fullStroke, points: [] };
+    let lastIdx = 0;
+    for (const pt of fullStroke.points) {
+      growing.points.push(pt);
+      lastIdx = drawIncrementalStrokeSegment(liveRec.ctx, growing, lastIdx);
+    }
 
     // B: 지우개/스크롤 등으로 전체 재렌더링될 때 drawStroke 호출
     const redrawRec = recordOps();
-    drawStroke(redrawRec.ctx, fullStroke, { isComplete: false });
+    drawStroke(redrawRec.ctx, fullStroke);
 
     // 실제 그려지는 도형 명령(arc, moveTo, lineTo, quad)이 100% 동일해야 모양 변화가 전혀 발생하지 않음
     const filterDrawCmds = (list: string[]) =>
@@ -582,13 +586,13 @@ describe('InkCanvas 저지연 필기 파이프라인', () => {
     act(() => pen(pageEl, 'pointerdown', { clientX: 50, clientY: 50 }));
     act(() => pen(pageEl, 'pointermove', { clientX: 70, clientY: 70 }));
     // pointerup 직전 카운터 확인 후 pointerup 시 벡터 drawStroke + drawImage 동시 확정 검증
-    vi.mocked(committedCtx.fill).mockClear();
+    vi.mocked(committedCtx.stroke).mockClear();
     act(() => pen(pageEl, 'pointerup', { clientX: 90, clientY: 90 }));
 
-    // 2. pointerup 시 committedCtx 에 setTransform(1, 0, 0, 1, 0, 0)과 drawImage 및 perfect-freehand fill 이 모두 수행되어야 함
+    // 2. pointerup 시 committedCtx 에 setTransform(1, 0, 0, 1, 0, 0)과 drawImage 및 벡터 stroke 가 모두 수행되어야 함
     expect(committedCtx.setTransform).toHaveBeenCalledWith(1, 0, 0, 1, 0, 0);
     expect(committedCtx.drawImage).toHaveBeenCalledTimes(1);
-    expect(committedCtx.fill).toHaveBeenCalled();
+    expect(committedCtx.stroke).toHaveBeenCalled();
 
     // 3. pointerup 직후 페이지 높이(pageH: 1200 -> 1450)가 확장되더라도 committedCanvas 의 width/height 가 재할당되지 않아야 함
     Object.defineProperty(pageEl, 'offsetHeight', { value: 1450, configurable: true });

@@ -6,7 +6,6 @@ import { unionBounds } from '../core/geometry/geometry';
 import { traceMidpointQuadratic } from './lowLatency';
 
 const pathCache = new WeakMap<Stroke, Path2D>();
-const outlineCache = new WeakMap<Stroke, number[][]>();
 
 function traceOutline(target: CanvasPath, points: number[][]): void {
   const n = points.length;
@@ -14,9 +13,7 @@ function traceOutline(target: CanvasPath, points: number[][]): void {
   if (n < 3) {
     target.moveTo(points[0][0], points[0][1]);
     for (let i = 1; i < n; i++) target.lineTo(points[i][0], points[i][1]);
-    if (typeof (target as { closePath?: () => void }).closePath === 'function') {
-      target.closePath();
-    }
+    target.closePath();
     return;
   }
   // 첫 점과 마지막 점 사이의 중점에서 시작하여 닫힌 윤곽선 전체를 2차 베지어로 완전 순환
@@ -28,9 +25,7 @@ function traceOutline(target: CanvasPath, points: number[][]): void {
     const [nx, ny] = points[(i + 1) % n];
     target.quadraticCurveTo(cx, cy, (cx + nx) / 2, (cy + ny) / 2);
   }
-  if (typeof (target as { closePath?: () => void }).closePath === 'function') {
-    target.closePath();
-  }
+  target.closePath();
 }
 
 function outlineToPath(points: number[][]): Path2D {
@@ -62,7 +57,7 @@ export function getPenStrokeOptions(stroke: Stroke, simulatePressure = false, is
         smoothing: 0.58,
         streamline: 0.5,
         easing: naturalPenEasing,
-        start: { taper: isComplete ? 4 : 0, cap: true },
+        start: { taper: 4, cap: true },
         end: { taper: isComplete ? 8 : 0, cap: true },
         simulatePressure: sim,
         last: isComplete,
@@ -99,7 +94,7 @@ export function getPenStrokeOptions(stroke: Stroke, simulatePressure = false, is
         smoothing: 0.75,
         streamline: 0.65,
         easing: naturalPenEasing,
-        start: { taper: isComplete ? 10 : 0, cap: true },
+        start: { taper: 10, cap: true },
         end: { taper: isComplete ? 14 : 0, cap: true },
         simulatePressure: sim,
         last: isComplete,
@@ -113,7 +108,7 @@ export function getPenStrokeOptions(stroke: Stroke, simulatePressure = false, is
         smoothing: 0.52,
         streamline: 0.48,
         easing: naturalPenEasing,
-        start: { taper: isComplete ? 2 : 0, cap: true },
+        start: { taper: 2, cap: true },
         end: { taper: isComplete ? 3 : 0, cap: true },
         simulatePressure: sim,
         last: isComplete,
@@ -121,24 +116,12 @@ export function getPenStrokeOptions(stroke: Stroke, simulatePressure = false, is
   }
 }
 
-export function getStrokeOutlineCached(stroke: Stroke, simulatePressure = false, isComplete = true): number[][] {
-  if (isComplete) {
-    const cached = outlineCache.get(stroke);
-    if (cached) return cached;
-  }
-  const outline = getStroke(stroke.points, getPenStrokeOptions(stroke, simulatePressure, isComplete));
-  if (isComplete) {
-    outlineCache.set(stroke, outline);
-  }
-  return outline;
-}
-
 export function pencilPath(stroke: Stroke, simulatePressure = false, isComplete = true): Path2D {
   if (isComplete) {
     const cached = pathCache.get(stroke);
     if (cached) return cached;
   }
-  const outline = getStrokeOutlineCached(stroke, simulatePressure, isComplete);
+  const outline = getStroke(stroke.points, getPenStrokeOptions(stroke, simulatePressure, isComplete));
   const path = outlineToPath(outline);
   if (isComplete) {
     pathCache.set(stroke, path);
@@ -148,16 +131,15 @@ export function pencilPath(stroke: Stroke, simulatePressure = false, isComplete 
 
 /**
  * 스트로크 하나 그리기:
- * - 일반 펜(만년필/볼펜/연필/붓)은 perfect-freehand 외곽선을 WeakMap<Stroke, Path2D> 로 캐싱해 O(1) fill 렌더링한다.
- * - jsdom 등 Path2D 미지원 환경에서는 캐싱된 폴리곤 좌표로 폴백 렌더링한다.
+ * - 실시간 증분 드로잉(`drawIncrementalStrokeSegment`) 및 `drawImage` 베이킹 결과와 100% 동일한
+ *   Midpoint Quadratic Bezier 세그먼트 렌더러를 사용하여, 지우개 접촉·스크롤·줌 재렌더링 시에도
+ *   글씨 모양이나 굵기가 1픽셀도 변하지 않도록 보장한다.
  */
 export function drawStroke(
   ctx: CanvasRenderingContext2D,
   stroke: Stroke,
   opts: { faded?: boolean; isComplete?: boolean } = {},
 ) {
-  if (stroke.points.length === 0) return;
-  const isComplete = opts.isComplete ?? true;
   ctx.save();
   if (stroke.tool === 'highlighter') {
     ctx.globalAlpha = opts.faded ? 0.12 : 0.35;
@@ -165,47 +147,9 @@ export function drawStroke(
     drawIncrementalStrokeSegment(ctx, stroke, 0);
   } else {
     if (opts.faded) ctx.globalAlpha = 0.2;
-    ctx.fillStyle = stroke.color;
-    const outline = getStrokeOutlineCached(stroke, false, isComplete);
-    if (outline.length >= 3) {
-      if (typeof Path2D !== 'undefined') {
-        const path = pencilPath(stroke, false, isComplete);
-        ctx.fill(path);
-      } else {
-        ctx.beginPath();
-        traceOutline(ctx, outline);
-        ctx.fill();
-      }
-    } else {
-      const [px, py, pp] = stroke.points[0];
-      const radius = Math.max(0.75, stroke.size * 0.45 * Math.max(0.35, pp ?? 0.5));
-      ctx.beginPath();
-      ctx.arc(px, py, radius, 0, Math.PI * 2);
-      ctx.fill();
-    }
+    drawIncrementalStrokeSegment(ctx, stroke, 0);
   }
   ctx.restore();
-}
-
-/**
- * ActiveCanvas(desynchronized: true) 전용 단일 활성 획 + 예측 꼬리(getPredictedEvents) 프레임 렌더러.
- * 원본 stroke.points 를 변조하지 않고 임시 예측 점만 결합해 렌더링한다.
- */
-export function drawActiveStrokeWithPrediction(
-  ctx: CanvasRenderingContext2D,
-  stroke: Stroke,
-  predictedPoints: ReadonlyArray<readonly [number, number, number]>,
-): void {
-  if (stroke.points.length === 0) return;
-  if (predictedPoints.length === 0) {
-    drawStroke(ctx, stroke, { isComplete: false });
-    return;
-  }
-  const previewStroke: Stroke = {
-    ...stroke,
-    points: [...stroke.points, ...predictedPoints.map((p) => [p[0], p[1], p[2]] as [number, number, number])],
-  };
-  drawStroke(ctx, previewStroke, { isComplete: false });
 }
 
 type RenderPoint = [number, number, number];

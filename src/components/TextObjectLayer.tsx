@@ -375,7 +375,6 @@ export function TextObjectLayer({ session, activeTool }: Props) {
 
     const handlePointerDownCapture = (e: PointerEvent | MouseEvent) => {
       if (activeTool !== 'none') return;
-      if (session.scrollEl?.classList.contains('is-inking') || notePage.closest('.is-inking')) return;
       const target = e.target as HTMLElement;
 
       // 이미 텍스트 입력창이나 버튼, 툴바 등을 누른 경우는 통과
@@ -565,7 +564,6 @@ export function TextObjectLayer({ session, activeTool }: Props) {
             }`}
             onClick={(e) => {
               if (!isTextToolActive) return;
-              if (session.scrollEl?.classList.contains('is-inking') || notePageEl.closest('.is-inking')) return;
               e.stopPropagation();
               if (!isEditing) {
                 startEditing(obj, false);

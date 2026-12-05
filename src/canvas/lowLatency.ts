@@ -7,8 +7,9 @@ import type { Point, StrokePoint } from '../core/geometry/geometry';
  * - 2.4 Midpoint Quadratic Bezier 보간
  */
 
-/** 투명 오버레이(Layer 2 ActiveCanvas)용: desynchronized 제거 및 표준 { alpha: true } 합성기 사용 */
+/** 투명 오버레이(Layer 2) 캔버스용: 노트 본문이 비쳐야 하므로 alpha 는 유지한다 */
 export const OVERLAY_CONTEXT_OPTIONS: CanvasRenderingContext2DSettings = {
+  desynchronized: true,
   alpha: true,
   willReadFrequently: false,
 };
