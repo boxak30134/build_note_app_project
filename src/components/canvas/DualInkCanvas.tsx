@@ -86,7 +86,7 @@ export function DualInkCanvas({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
       for (const s of strokesRef.current) {
-        renderCommittedStroke(ctx, s);
+        renderCommittedStroke(ctx, s, dpr);
       }
       ctx.restore();
     },
@@ -229,7 +229,7 @@ export function DualInkCanvas({
           const dpr = clampInkDpr(undefined, zoom);
           staticCtx.save();
           staticCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          renderCommittedStroke(staticCtx, committed);
+          renderCommittedStroke(staticCtx, committed, dpr);
           staticCtx.restore();
         }
         onCommitRef.current?.(committed);

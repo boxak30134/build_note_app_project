@@ -86,8 +86,65 @@ function fillInkOutline(
   ctx.restore();
 }
 
-export function renderCommittedStroke(ctx: CanvasRenderingContext2D, stroke: CommittedStroke): void {
+interface CachedCommittedBitmap {
+  dpr: number;
+  canvas: HTMLCanvasElement;
+  ox: number;
+  oy: number;
+  logicalW: number;
+  logicalH: number;
+}
+
+const committedBitmapCache = new WeakMap<CommittedStroke, CachedCommittedBitmap>();
+
+export function renderCommittedStroke(
+  ctx: CanvasRenderingContext2D,
+  stroke: CommittedStroke,
+  dpr = 1,
+): void {
   const path = getCachedPath2D(stroke);
+  if (stroke.style.tool !== 'highlighter' && stroke.points.length > 0 && typeof document !== 'undefined') {
+    const safeDpr = Math.max(1, Number.isFinite(dpr) ? dpr : 1);
+    let cached = committedBitmapCache.get(stroke);
+    if (!cached || cached.dpr !== safeDpr) {
+      let minX = stroke.points[0].x;
+      let maxX = minX;
+      let minY = stroke.points[0].y;
+      let maxY = minY;
+      for (let i = 1; i < stroke.points.length; i++) {
+        const p = stroke.points[i];
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.y > maxY) maxY = p.y;
+      }
+      const pad = Math.max(12, Math.ceil((stroke.style.size || 4) * 2.5));
+      const ox = Math.floor(minX - pad);
+      const oy = Math.floor(minY - pad);
+      const logicalW = Math.max(1, Math.ceil(maxX - ox + pad));
+      const logicalH = Math.max(1, Math.ceil(maxY - oy + pad));
+      const pxW = Math.ceil(logicalW * safeDpr);
+      const pxH = Math.ceil(logicalH * safeDpr);
+      if (pxW > 0 && pxH > 0 && pxW <= 2048 && pxH <= 2048) {
+        const offscreen = document.createElement('canvas');
+        offscreen.width = pxW;
+        offscreen.height = pxH;
+        const offCtx = offscreen.getContext('2d');
+        if (offCtx) {
+          offCtx.save();
+          offCtx.setTransform(safeDpr, 0, 0, safeDpr, -ox * safeDpr, -oy * safeDpr);
+          fillInkOutline(offCtx, stroke.points, stroke.style, true, path);
+          offCtx.restore();
+          cached = { dpr: safeDpr, canvas: offscreen, ox, oy, logicalW, logicalH };
+          committedBitmapCache.set(stroke, cached);
+        }
+      }
+    }
+    if (cached && typeof ctx.drawImage === 'function') {
+      ctx.drawImage(cached.canvas, cached.ox, cached.oy, cached.logicalW, cached.logicalH);
+      return;
+    }
+  }
   fillInkOutline(ctx, stroke.points, stroke.style, true, path);
 }
 
