@@ -16,6 +16,7 @@ import {
   renderCommittedStroke,
 } from '../../lib/ink/strokeRenderer';
 import type { CommittedStroke, InkPoint, StrokeStyle } from '../../lib/ink/types';
+import { useInkGestureLock } from '../../lib/ink/useInkGestureLock';
 
 export const ZOOM_RERENDER_DEBOUNCE_MS = 150;
 
@@ -26,8 +27,10 @@ export interface DualInkCanvasProps {
   strokes: readonly CommittedStroke[];
   style: StrokeStyle;
   enabled?: boolean;
+  penOnly?: boolean;
   onCommitStroke?: (stroke: CommittedStroke) => void;
   onZoomRerender?: (zoom: number) => void;
+  onDrawingLockChange?: (isLocked: boolean) => void;
 }
 
 /**
@@ -43,16 +46,24 @@ export function DualInkCanvas({
   strokes,
   style,
   enabled = true,
+  penOnly = true,
   onCommitStroke,
   onZoomRerender,
+  onDrawingLockChange,
 }: DualInkCanvasProps) {
   const staticRef = useRef<HTMLCanvasElement>(null);
   const activeRef = useRef<HTMLCanvasElement>(null);
 
   const currentStrokeRef = useRef<InkPoint[]>([]);
   const predictedPointsRef = useRef<InkPoint[]>([]);
-  const activePointerIdRef = useRef<number | null>(null);
   const rafIdRef = useRef<number>(0);
+  const {
+    tryAcquireLock,
+    isLockedPointer,
+    releaseLock,
+    forceReleaseLock,
+    guardWheelDuringLock,
+  } = useInkGestureLock({ penOnly, onDrawingLockChange });
 
   const strokesRef = useRef(strokes);
   strokesRef.current = strokes;
@@ -152,23 +163,15 @@ export function DualInkCanvas({
 
     const onPointerDown = (e: PointerEvent) => {
       if (!enabledRef.current) return;
-      // 팜 리젝션: 손가락/손바닥 touch 입력 차단
-      if (e.pointerType === 'touch') return;
-      if (e.pointerType !== 'pen' && e.pointerType !== 'mouse') return;
+      if (!tryAcquireLock(e, activeCanvas)) return;
 
       e.preventDefault();
       e.stopPropagation();
-      try {
-        activeCanvas.setPointerCapture?.(e.pointerId);
-      } catch {
-        // 테스트/가상 이벤트 무시
-      }
 
-      if (e.pointerType === 'pen') {
+      if (e.pointerType === 'pen' || e.pointerType === 'eraser') {
         recordGlobalPenDown(Date.now());
       }
 
-      activePointerIdRef.current = e.pointerId;
       currentStrokeRef.current = collectCoalescedInkPoints(e, toLocal);
       predictedPointsRef.current = [];
       if (!rafIdRef.current) {
@@ -177,12 +180,11 @@ export function DualInkCanvas({
     };
 
     const onPointerMove = (e: PointerEvent) => {
-      if (activePointerIdRef.current !== e.pointerId) return;
-      if (e.pointerType === 'touch') return;
+      if (!isLockedPointer(e.pointerId)) return;
       e.preventDefault();
       e.stopPropagation();
 
-      if (e.pointerType === 'pen') {
+      if (e.pointerType === 'pen' || e.pointerType === 'eraser') {
         recordGlobalPenMove(Date.now());
       }
 
@@ -198,16 +200,15 @@ export function DualInkCanvas({
     };
 
     const finishStroke = (e: PointerEvent) => {
-      if (activePointerIdRef.current !== e.pointerId) return;
+      if (!releaseLock(e.pointerId, activeCanvas)) return;
       e.preventDefault();
       e.stopPropagation();
-      activePointerIdRef.current = null;
       if (rafIdRef.current) {
         cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = 0;
       }
 
-      if (e.pointerType === 'pen') {
+      if (e.pointerType === 'pen' || e.pointerType === 'eraser') {
         recordGlobalPenUp(Date.now());
       }
 
@@ -236,18 +237,42 @@ export function DualInkCanvas({
       }
     };
 
+    const onLostPointerCapture = (e: PointerEvent) => {
+      finishStroke(e);
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      guardWheelDuringLock(e);
+    };
+
     activeCanvas.addEventListener('pointerdown', onPointerDown);
     activeCanvas.addEventListener('pointermove', onPointerMove);
     activeCanvas.addEventListener('pointerup', finishStroke);
     activeCanvas.addEventListener('pointercancel', finishStroke);
+    activeCanvas.addEventListener('lostpointercapture', onLostPointerCapture);
+    activeCanvas.addEventListener('wheel', onWheel, { passive: false });
     return () => {
       if (rafIdRef.current) cancelAnimationFrame(rafIdRef.current);
+      forceReleaseLock(activeCanvas);
       activeCanvas.removeEventListener('pointerdown', onPointerDown);
       activeCanvas.removeEventListener('pointermove', onPointerMove);
       activeCanvas.removeEventListener('pointerup', finishStroke);
       activeCanvas.removeEventListener('pointercancel', finishStroke);
+      activeCanvas.removeEventListener('lostpointercapture', onLostPointerCapture);
+      activeCanvas.removeEventListener('wheel', onWheel);
     };
-  }, [width, height, zoom, renderActiveFrame, clearActiveCanvas]);
+  }, [
+    width,
+    height,
+    zoom,
+    renderActiveFrame,
+    clearActiveCanvas,
+    tryAcquireLock,
+    isLockedPointer,
+    releaseLock,
+    forceReleaseLock,
+    guardWheelDuringLock,
+  ]);
 
   return (
     <div
