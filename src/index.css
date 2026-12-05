@@ -66,8 +66,8 @@ body,
   scrollbar-gutter: stable;
 }
 .note-viewport.is-inking {
-  overflow: hidden;
   touch-action: none;
+  overscroll-behavior: none;
 }
 .note-page {
   background: white;
