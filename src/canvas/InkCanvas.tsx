@@ -24,9 +24,7 @@ import { cachedBounds, drawIncrementalStrokeSegment, drawStroke, eraseStrokeMask
 import {
   appendStrokePoint,
   coalescedEventsOf,
-  getLowLatencyContext,
   getStandardContext,
-  OVERLAY_CONTEXT_OPTIONS,
   predictedEventsOf,
 } from './lowLatency';
 import {
@@ -67,7 +65,6 @@ interface Props {
   session: NoteSession;
   viewportRef: React.RefObject<HTMLDivElement | null>;
   active: boolean;
-  useDesynchronizedWet?: boolean;
 }
 
 /**
@@ -145,7 +142,7 @@ function getStrokesInYRange(session: NoteSession, minY: number, maxY: number): S
  * - Static Cache Layer (`canvasRef` / `chunkCanvasesRef`): 확정된 누적 필기 전용 (가시 영역 ±1 청크만 마운트).
  * - Active Stroke Layer (`wetRef`, 표준 2D 컴포지터 동기화): 현재 진행 중인 단일 활성 획 전용 캔버스.
  */
-export function InkCanvas({ session, viewportRef, active, useDesynchronizedWet = false }: Props) {
+export function InkCanvas({ session, viewportRef, active }: Props) {
   /** [Layer 1] Static Cache Canvas (Dry ink): 확정된 누적 필기 보관용 정적 비트맵 버퍼 */
   const canvasRef = useRef<HTMLCanvasElement>(null);
   /** [Layer 2] Active Canvas (Wet ink): 진행 중인 단일 펜 필기 전용 캔버스 */
@@ -251,9 +248,7 @@ export function InkCanvas({ session, viewportRef, active, useDesynchronizedWet =
         canvas.height = h;
         resized = true;
       }
-      const ctx = useDesynchronizedWet
-        ? getLowLatencyContext(canvas, OVERLAY_CONTEXT_OPTIONS)
-        : getStandardContext(canvas);
+      const ctx = getStandardContext(canvas);
       if (!ctx) return null;
       ctx.imageSmoothingEnabled = true;
       if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
@@ -303,9 +298,7 @@ export function InkCanvas({ session, viewportRef, active, useDesynchronizedWet =
       // Windows/Chromium/WebView 환경에서 transparent + desynchronized:true 오버레이가
       // pointerup 전까지 화면에 합성(composite)되지 않고 빈 화면으로 남는 GPU 드라이버 버그를 방지하기 위해
       // Active Layer 도 표준 2D 컨텍스트로 즉시 화면 손상 영역(damage rect)을 커밋한다.
-      const ctx = useDesynchronizedWet
-        ? getLowLatencyContext(canvas, OVERLAY_CONTEXT_OPTIONS)
-        : getStandardContext(canvas);
+      const ctx = getStandardContext(canvas);
       if (!ctx) return null;
       ctx.imageSmoothingEnabled = true;
       if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
@@ -322,7 +315,7 @@ export function InkCanvas({ session, viewportRef, active, useDesynchronizedWet =
       };
       return { ctx, view, wetTop, wetHeight, pageW, dpr };
     },
-    [getPageDimensions, useDesynchronizedWet],
+    [getPageDimensions],
   );
 
   /** [Layer 3] Interaction Overlay 캔버스 준비 (desynchronized: false, 줌·GPU 텍스처 한도 보정) */
@@ -375,7 +368,7 @@ export function InkCanvas({ session, viewportRef, active, useDesynchronizedWet =
       }
       return { ctx, overlayTop, overlayHeight, pageW, dpr };
     },
-    [getPageDimensions, useDesynchronizedWet],
+    [getPageDimensions],
   );
 
   /** 올가미 드래그 시 Interaction Overlay 상에 실시간 파란 점선 및 반투명 면 렌더링 */

@@ -3,7 +3,6 @@ import type { Stroke } from '../core/strokes/StrokeStore';
 import type { Annotation } from '../features/annotations/types';
 import type { NotePage } from '../core/page/pageTypes';
 import type { NoteTextObject } from '../core/text/textObjects';
-import type { InkBoxElement, NoteMode } from '../core/dualMode/types';
 
 export interface NoteDraft {
   doc: unknown;
@@ -11,8 +10,6 @@ export interface NoteDraft {
   annotations: Annotation[];
   pages?: NotePage[];
   textObjects?: NoteTextObject[];
-  noteMode?: NoteMode;
-  inkBoxes?: InkBoxElement[];
   at: number;
 }
 
