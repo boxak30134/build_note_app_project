@@ -112,10 +112,7 @@ function LoadedWorkspace({
     selectedFontId,
     customFonts,
     fontSize,
-    zoomMode,
   } = settings;
-  const zoomRef = useRef(ui.zoom || 1);
-  zoomRef.current = ui.zoom || 1;
   const maxY = useSyncExternalStore(session.strokes.subscribe, session.strokes.getQuantizedMaxY);
   const [hoverLink, setHoverLink] = useState<HTMLElement | null>(null);
   const pendingScroll = useTabs((s) => s.pendingScroll[session.id]);
@@ -179,7 +176,7 @@ function LoadedWorkspace({
       cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(() => {
         if (!pageRef.current) return;
-        const layout = getMeasuredPageLayout(pageRef.current, zoomRef.current || 1);
+        const layout = getMeasuredPageLayout(pageRef.current, ui.zoom || 1);
         setMeasuredLayout(layout);
       });
     };
@@ -200,7 +197,7 @@ function LoadedWorkspace({
       cancelAnimationFrame(rafId);
       if (ro) ro.disconnect();
     };
-  }, [session, pages, isPdfDoc]);
+  }, [session, pages, isPdfDoc, ui.zoom]);
 
   const measuredTotal = measuredLayout.totalHeight;
   const minHeight = isPdfDoc
@@ -384,7 +381,6 @@ function LoadedWorkspace({
     let touchPinch: PinchSession | null = null;
     let pointerPinch: PinchSession | null = null;
     let pendingPinchZoom: number | null = null;
-    let wheelZoomTimer = 0;
     const activeTouchPointers = new Map<number, { x: number; y: number }>();
     const palmState: PalmRejectionState = { isPenDrawing: false, lastPenTimestamp: 0 };
     // 뷰포트는 touch-action:none 이므로 1손가락 패닝(+관성)을 JS 로 직접 처리한다 (S-Pen 은 절대 진입 불가)
@@ -404,14 +400,6 @@ function LoadedWorkspace({
         session.setZoom(finalZoom);
         panVelocity = { x: 0, y: 0 };
       }
-    };
-
-    const scheduleWheelZoomCommit = () => {
-      if (wheelZoomTimer) window.clearTimeout(wheelZoomTimer);
-      wheelZoomTimer = window.setTimeout(() => {
-        wheelZoomTimer = 0;
-        commitPinchZoomIfPending();
-      }, 120);
     };
 
     const startInertia = () => {
@@ -476,10 +464,7 @@ function LoadedWorkspace({
     };
 
     const onTouchStart = (e: TouchEvent) => {
-      if (palmState.isPenDrawing || globalPalmRejectionState.isPenDrawing || viewport.classList.contains('is-inking')) {
-        touchPinch = null;
-        return;
-      }
+      if (palmState.isPenDrawing || globalPalmRejectionState.isPenDrawing) return;
       // S-Pen(stylus) 터치는 핀치/패닝 판정에서 배제 — 펜 + 손바닥이 2-터치 줌으로 오인되지 않도록 한다
       const fingers = fingerTouchesOf(e.touches);
       if (fingers.length >= 2) {
@@ -494,9 +479,8 @@ function LoadedWorkspace({
     };
 
     const onTouchMove = (e: TouchEvent) => {
-      if (palmState.isPenDrawing || globalPalmRejectionState.isPenDrawing || viewport.classList.contains('is-inking')) {
+      if (palmState.isPenDrawing || globalPalmRejectionState.isPenDrawing) {
         touchPinch = null;
-        if (e.cancelable) e.preventDefault();
         return;
       }
       const fingers = fingerTouchesOf(e.touches);
@@ -561,7 +545,7 @@ function LoadedWorkspace({
       activeTouchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       panVelocity = { x: 0, y: 0 };
       lastPanTime = e.timeStamp || performance.now();
-      if (zoomMode && activeTouchPointers.size >= 2) {
+      if (activeTouchPointers.size >= 2) {
         const [p1, p2] = [...activeTouchPointers.values()];
         const d0 = touchDistance(p1, p2);
         if (d0 > 0) {
@@ -584,7 +568,6 @@ function LoadedWorkspace({
       if (!prev) return;
       activeTouchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (activeTouchPointers.size >= 2) {
-        if (!zoomMode) return;
         const [p1, p2] = [...activeTouchPointers.values()];
         const d = touchDistance(p1, p2);
         if (!pointerPinch && d > 0) {
@@ -649,20 +632,10 @@ function LoadedWorkspace({
     };
 
     const onWheel = (e: WheelEvent) => {
-      if (
-        palmState.isPenDrawing ||
-        globalPalmRejectionState.isPenDrawing ||
-        viewport.classList.contains('is-inking')
-      ) {
-        e.preventDefault();
-        e.stopPropagation();
-        return;
-      }
       stopInertia();
       if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
-      if (!zoomMode) return;
-      const currentZoom = pendingPinchZoom ?? (session.ui.zoom || DEFAULT_NOTE_ZOOM);
+      const currentZoom = session.ui.zoom || DEFAULT_NOTE_ZOOM;
       const delta = e.deltaY < 0 ? 0.1 : -0.1;
       const nextZoom = clampNoteZoom(currentZoom + delta);
       if (nextZoom === currentZoom) return;
@@ -681,16 +654,13 @@ function LoadedWorkspace({
         pRect,
       );
       const offsets = computeFocalZoomScrollOffsets(anchor, nextZoom, focal, vRect);
-      applyZoomWithFocalOffsets(nextZoom, offsets, true);
-      scheduleWheelZoomCommit();
+      applyZoomWithFocalOffsets(nextZoom, offsets);
     };
 
-    if (zoomMode) {
-      viewport.addEventListener('touchstart', onTouchStart, { passive: true });
-      viewport.addEventListener('touchmove', onTouchMove, { passive: false });
-      viewport.addEventListener('touchend', onTouchEnd);
-      viewport.addEventListener('touchcancel', onTouchCancel);
-    }
+    viewport.addEventListener('touchstart', onTouchStart, { passive: true });
+    viewport.addEventListener('touchmove', onTouchMove, { passive: false });
+    viewport.addEventListener('touchend', onTouchEnd);
+    viewport.addEventListener('touchcancel', onTouchCancel);
     viewport.addEventListener('pointerdown', onPointerDown);
     viewport.addEventListener('pointermove', onPointerMove);
     viewport.addEventListener('pointerup', onPointerUp);
@@ -698,24 +668,17 @@ function LoadedWorkspace({
     viewport.addEventListener('wheel', onWheel, { passive: false });
     return () => {
       stopInertia();
-      if (wheelZoomTimer) {
-        window.clearTimeout(wheelZoomTimer);
-        wheelZoomTimer = 0;
-      }
-      commitPinchZoomIfPending();
-      if (zoomMode) {
-        viewport.removeEventListener('touchstart', onTouchStart);
-        viewport.removeEventListener('touchmove', onTouchMove);
-        viewport.removeEventListener('touchend', onTouchEnd);
-        viewport.removeEventListener('touchcancel', onTouchCancel);
-      }
+      viewport.removeEventListener('touchstart', onTouchStart);
+      viewport.removeEventListener('touchmove', onTouchMove);
+      viewport.removeEventListener('touchend', onTouchEnd);
+      viewport.removeEventListener('touchcancel', onTouchCancel);
       viewport.removeEventListener('pointerdown', onPointerDown);
       viewport.removeEventListener('pointermove', onPointerMove);
       viewport.removeEventListener('pointerup', onPointerUp);
       viewport.removeEventListener('pointercancel', onPointerCancel);
       viewport.removeEventListener('wheel', onWheel);
     };
-  }, [session, effectiveDocWidth, minHeight, zoomMode]);
+  }, [session, effectiveDocWidth, minHeight]);
 
   // 뷰포트 스크롤 시 현재 화면에 보이는 페이지를 실시간 감지하여 currentPageIndex 동기화 (내비게이션-스파이 비경합 분리)
   useEffect(() => {
@@ -871,8 +834,7 @@ function LoadedWorkspace({
             if (el) session.scrollEl = el;
           }}
           data-testid="note-viewport"
-          data-zoom-mode={zoomMode ? 'true' : 'false'}
-          className={`note-viewport absolute inset-0 overflow-auto ${zoomMode ? 'is-zoom-mode' : ''}`}
+          className="note-viewport absolute inset-0 overflow-auto"
         >
           <div
             ref={sizerRef}

@@ -1,10 +1,4 @@
 import type { Point, StrokePoint } from '../core/geometry/geometry';
-import {
-  ACTIVE_CANVAS_CONTEXT_OPTIONS,
-  extractCoalescedEvents,
-  extractPredictedEvents,
-  getDesynchronizedContext,
-} from '../lib/ink/pointerCollector';
 
 /**
  * S-Pen 초저지연 필기 유틸 (tablet_s_pen_low_latency_and_hardware_acceleration_guide §2)
@@ -14,7 +8,11 @@ import {
  */
 
 /** 투명 오버레이(Layer 2) 캔버스용: 노트 본문이 비쳐야 하므로 alpha 는 유지한다 */
-export const OVERLAY_CONTEXT_OPTIONS: CanvasRenderingContext2DSettings = ACTIVE_CANVAS_CONTEXT_OPTIONS;
+export const OVERLAY_CONTEXT_OPTIONS: CanvasRenderingContext2DSettings = {
+  desynchronized: true,
+  alpha: true,
+  willReadFrequently: false,
+};
 
 /** 불투명 배경 캔버스용(가이드 원문 규칙): alpha:false 로 GPU 블렌딩 비용 제거 */
 export const OPAQUE_CONTEXT_OPTIONS: CanvasRenderingContext2DSettings = {
@@ -30,7 +28,22 @@ export function getLowLatencyContext(
   canvas: HTMLCanvasElement,
   opts: CanvasRenderingContext2DSettings = OVERLAY_CONTEXT_OPTIONS,
 ): CanvasRenderingContext2D | null {
-  return getDesynchronizedContext(canvas, opts);
+  if (ctxCache.has(canvas)) return ctxCache.get(canvas) ?? null;
+  let ctx: CanvasRenderingContext2D | null = null;
+  try {
+    ctx = canvas.getContext('2d', opts);
+  } catch {
+    ctx = null;
+  }
+  if (!ctx) {
+    try {
+      ctx = canvas.getContext('2d');
+    } catch {
+      ctx = null;
+    }
+  }
+  if (ctx) ctxCache.set(canvas, ctx);
+  return ctx;
 }
 
 /** 표준 2D 컨텍스트 획득 (확정된 영구 획 보관용 Dry 캔버스: desynchronized 비활성화로 CSS 블렌딩 및 컴포지터 무결성 보장) */
@@ -48,7 +61,17 @@ export function getStandardContext(canvas: HTMLCanvasElement): CanvasRenderingCo
 
 /** 2.2: 화면 주사율에 맞춰 병합된 원시 디지타이저 샘플(240Hz) 전수 복원 */
 export function coalescedEventsOf(e: PointerEvent): PointerEvent[] {
-  return extractCoalescedEvents(e);
+  // 네이티브 PointerEvent 또는 React SyntheticEvent 래퍼 모두 지원
+  const target = (e as any).nativeEvent || e;
+  if (typeof target.getCoalescedEvents === 'function') {
+    try {
+      const list = target.getCoalescedEvents();
+      if (list && list.length) return list;
+    } catch {
+      /* 일부 WebView 는 신뢰되지 않은 이벤트에서 예외 */
+    }
+  }
+  return [e];
 }
 
 /**
@@ -78,7 +101,12 @@ export function bakeActiveToCommitted(
 
 /** 예측 이벤트(다음 1~2 프레임 펜 위치). 렌더링 전용이며 저장하지 않는다 */
 export function predictedEventsOf(e: PointerEvent, max = 3): PointerEvent[] {
-  return extractPredictedEvents(e, max);
+  if (typeof e.getPredictedEvents !== 'function') return [];
+  try {
+    return e.getPredictedEvents().slice(0, max);
+  } catch {
+    return [];
+  }
 }
 
 /** 중복/미세 지터 샘플을 거르고 in-place 로 추가 (O(1), 배열 복사 없음). 추가되면 true */

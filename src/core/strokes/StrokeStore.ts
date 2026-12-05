@@ -61,37 +61,23 @@ export function resolveStrokePageNumber(stroke: Stroke, pageRanges: ReadonlyArra
   if (pageRanges.length === 0) return 1;
   const b = cachedStrokeBounds(stroke);
   const centerY = (b.minY + b.maxY) * 0.5;
-  if (centerY < pageRanges[0].minY) {
-    return pageRanges[0].pageNumber;
-  }
-  const lastIdx = pageRanges.length - 1;
-  if (centerY > pageRanges[lastIdx].maxY) {
-    return pageRanges[lastIdx].pageNumber;
-  }
-
-  // O(log P) 이진 탐색으로 다중 페이지 PDF에서도 즉시 페이지 번호 판별
-  let lo = 0;
-  let hi = lastIdx;
-  let floorIdx = 0;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    const r = pageRanges[mid];
+  for (let i = 0; i < pageRanges.length; i++) {
+    const r = pageRanges[i];
     if (centerY >= r.minY && centerY <= r.maxY) {
       return r.pageNumber;
     }
-    if (centerY < r.minY) {
-      hi = mid - 1;
-    } else {
-      floorIdx = mid;
-      lo = mid + 1;
+  }
+  if (centerY < pageRanges[0].minY) {
+    return pageRanges[0].pageNumber;
+  }
+  for (let i = 0; i < pageRanges.length - 1; i++) {
+    const cur = pageRanges[i];
+    const next = pageRanges[i + 1];
+    if (centerY > cur.maxY && centerY < next.minY) {
+      return centerY - cur.maxY <= next.minY - centerY ? cur.pageNumber : next.pageNumber;
     }
   }
-  if (floorIdx < lastIdx) {
-    const cur = pageRanges[floorIdx];
-    const next = pageRanges[floorIdx + 1];
-    return centerY - cur.maxY <= next.minY - centerY ? cur.pageNumber : next.pageNumber;
-  }
-  return pageRanges[lastIdx].pageNumber;
+  return pageRanges[pageRanges.length - 1].pageNumber;
 }
 
 /**
@@ -147,11 +133,6 @@ export class StrokeStore {
   }
 
   getAll = (): Stroke[] => this.strokes;
-
-  getCount = (): number => this.strokes.length;
-
-  getLastStrokeId = (): string | null =>
-    this.strokes.length > 0 ? this.strokes[this.strokes.length - 1].id : null;
 
   /** 특정 페이지(1-based)의 스트로크만 O(1)로 반환한다. */
   getStrokesByPage = (pageNumber: number): Stroke[] => {

@@ -63,11 +63,6 @@ body,
 .note-viewport {
   touch-action: none;
   overscroll-behavior: none;
-  scrollbar-gutter: stable;
-}
-.note-viewport.is-inking {
-  touch-action: none;
-  overscroll-behavior: none;
 }
 .note-page {
   background: white;
