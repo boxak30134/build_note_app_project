@@ -215,6 +215,24 @@ export function InkCanvas({ session, viewportRef, active, onDrawingLockChange }:
     lastTailRect: { x: number; y: number; w: number; h: number } | null;
   } | null>(null);
   const zoomDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cachedDimsRef = useRef<{
+    pageW: number;
+    pageH: number;
+    dpr: number;
+    z: number;
+    viewport: HTMLDivElement;
+    viewportHeight: number;
+    page: HTMLElement;
+  } | null>(null);
+  const activeEraseWetRef = useRef<{
+    ctx: CanvasRenderingContext2D;
+    view: AABB;
+    wetTop: number;
+    wetHeight: number;
+    pageW: number;
+    dpr: number;
+  } | null>(null);
+  const lastEraserCursorRectRef = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
   const frame = useRef(0);
   const wetFrame = useRef(0);
   const wetRequestedAtRef = useRef(0);
@@ -229,6 +247,9 @@ export function InkCanvas({ session, viewportRef, active, onDrawingLockChange }:
   const currentPageIndex = useSessions((s) => s.sessions[session.id]?.currentPageIndex ?? 0);
 
   const getPageDimensions = useCallback(() => {
+    if (live.current !== null && cachedDimsRef.current !== null) {
+      return cachedDimsRef.current;
+    }
     const viewport = viewportRef.current;
     const page = session.pageEl ?? viewport?.querySelector<HTMLElement>('.note-page') ?? null;
     if (page && !session.pageEl) {
@@ -252,7 +273,11 @@ export function InkCanvas({ session, viewportRef, active, onDrawingLockChange }:
     const rawDpr = window.devicePixelRatio || 1;
     // 1x~1.5x 화면 및 확대(zoom > 1) 상태에서도 대각선 계단 현상을 막기 위해 2.0x~3.0x 동적 슈퍼샘플링 유지
     const dpr = Math.min(Math.max(rawDpr * Math.min(Math.max(z, 1), 1.5), 2.0), 3.0);
-    return { pageW, pageH, dpr, z, viewport, viewportHeight, page };
+    const dims = { pageW, pageH, dpr, z, viewport, viewportHeight, page };
+    if (live.current !== null) {
+      cachedDimsRef.current = dims;
+    }
+    return dims;
   }, [session, viewportRef]);
 
   const updateChunkCount = useCallback(
@@ -277,8 +302,13 @@ export function InkCanvas({ session, viewportRef, active, onDrawingLockChange }:
   );
 
   const prepareChunk = useCallback(
-    (chunkIndex: number, canvas: HTMLCanvasElement | null, shouldClear = true) => {
-      const dims = getPageDimensions();
+    (
+      chunkIndex: number,
+      canvas: HTMLCanvasElement | null,
+      shouldClear = true,
+      premeasured?: ReturnType<typeof getPageDimensions> | null,
+    ) => {
+      const dims = premeasured ?? getPageDimensions();
       if (!canvas || !dims) return null;
       const { pageW, pageH, dpr } = dims;
       const topY = chunkIndex * CHUNK_HEIGHT;
@@ -628,20 +658,44 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
       drawWetIncremental();
       return;
     }
+    if (l?.kind === 'erase') {
+      let er = activeEraseWetRef.current;
+      if (!er) {
+        er = prepareWet(true);
+        activeEraseWetRef.current = er;
+        lastEraserCursorRectRef.current = null;
+      }
+      if (!er) return;
+      const { ctx } = er;
+      const prevRect = lastEraserCursorRectRef.current;
+      if (prevRect) {
+        ctx.clearRect(prevRect.x, prevRect.y, prevRect.w, prevRect.h);
+        lastEraserCursorRectRef.current = null;
+      }
+      if (l.trail.length) {
+        const p = l.trail[l.trail.length - 1];
+        const radius = useSettings.getState().eraserSize;
+        ctx.save();
+        ctx.strokeStyle = 'rgba(100,116,139,0.8)';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+        const pad = 4;
+        lastEraserCursorRectRef.current = {
+          x: Math.floor(p.x - radius - pad),
+          y: Math.floor(p.y - radius - pad),
+          w: Math.ceil((radius + pad) * 2),
+          h: Math.ceil((radius + pad) * 2),
+        };
+      }
+      return;
+    }
     const r = prepareWet(true);
     if (!r) return;
     const { ctx } = r;
     if (l?.kind === 'lasso' && l.poly.length > 0) {
       renderLassoFeedback(ctx, l.poly, l.closedPoly);
-    }
-    if (l?.kind === 'erase' && l.trail.length) {
-      const p = l.trail[l.trail.length - 1];
-      ctx.save();
-      ctx.strokeStyle = 'rgba(100,116,139,0.8)';
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, useSettings.getState().eraserSize, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
     }
   }, [prepareWet, drawWetIncremental]);
 
@@ -652,8 +706,9 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
       allStrokes: ReadonlyArray<Stroke>,
       _lassoBounds: AABB | null,
       excludedIds?: Set<string>,
+      premeasured?: ReturnType<typeof getPageDimensions> | null,
     ) => {
-      const r = prepareChunk(chunkIdx, canvas, true);
+      const r = prepareChunk(chunkIdx, canvas, true, premeasured);
       if (!r) return;
       const { ctx, view, dpr } = r;
       for (const s of allStrokes) {
@@ -666,8 +721,13 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
   );
 
   const drawChunks = useCallback(
-    (chunkIndices: Iterable<number>, excludedIds?: Set<string>) => {
-      updateChunkCount();
+    (
+      chunkIndices: Iterable<number>,
+      excludedIds?: Set<string>,
+      premeasured?: ReturnType<typeof getPageDimensions> | null,
+    ) => {
+      const dims = premeasured ?? getPageDimensions();
+      updateChunkCount(dims);
       const sel = useSessions.getState().sessions[session.id]?.lassoIds ?? [];
       const b = sel.length ? session.strokes.boundsOf(sel) : null;
 
@@ -680,21 +740,23 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
             chunkIdx * CHUNK_HEIGHT - 200,
             (chunkIdx + 1) * CHUNK_HEIGHT + 200,
           );
-          renderSingleChunk(chunkIdx, canvas, chunkStrokes, b, excludedIds);
+          renderSingleChunk(chunkIdx, canvas, chunkStrokes, b, excludedIds, dims);
         }
       } else if (canvasRef.current) {
         for (const chunkIdx of chunkIndices) {
           if (chunkIdx === 0) {
             const chunkStrokes = getStrokesInYRange(session, -200, CHUNK_HEIGHT + 200);
-            renderSingleChunk(0, canvasRef.current, chunkStrokes, b, excludedIds);
+            renderSingleChunk(0, canvasRef.current, chunkStrokes, b, excludedIds, dims);
             break;
           }
         }
       }
 
-      drawWet();
+      if (live.current !== null) {
+        drawWet();
+      }
     },
-    [session, renderSingleChunk, drawWet, updateChunkCount],
+    [session, getPageDimensions, renderSingleChunk, drawWet, updateChunkCount],
   );
 
   const draw = useCallback(
@@ -829,11 +891,16 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
     let orientationTimer: ReturnType<typeof setTimeout> | null = null;
     let lastResizeKey = '';
     const onResizeObserve = () => {
+      if (live.current !== null) return;
       const page = session.pageEl;
-      const pr = page ? page.getBoundingClientRect() : viewport.getBoundingClientRect();
       const dpr = window.devicePixelRatio || 1;
-      const pw = page && page.offsetWidth > 0 ? page.offsetWidth : pr.width;
-      const ph = page && page.offsetHeight > 0 ? page.offsetHeight : pr.height;
+      const hasOffset = Boolean(page && page.offsetWidth > 0 && page.offsetHeight > 0);
+      const pw = hasOffset
+        ? page!.offsetWidth
+        : (page ? page.getBoundingClientRect().width : viewport.getBoundingClientRect().width);
+      const ph = hasOffset
+        ? page!.offsetHeight
+        : (page ? page.getBoundingClientRect().height : viewport.getBoundingClientRect().height);
       const key = `${Math.round(pw * dpr)}x${Math.round(ph * dpr)}`;
       if (key === lastResizeKey) return;
       lastResizeKey = key;
@@ -929,6 +996,7 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
 
     const isDrawPointer = (e: PointerEvent) => {
       const s = useSettings.getState();
+      if (s.zoomMode) return false;
       return isStylusPointer(e) || (e.pointerType === 'mouse' && s.mouseDraw && e.button === 0);
     };
 
@@ -950,6 +1018,7 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
           }
         }
         // 드래그 중에는 전체 청크를 재구성하지 않고 destination-out 마스크로 삭제된 획만 즉각 소거
+        const dims = cachedDimsRef.current ?? getPageDimensions();
         const pad = 32;
         for (const s of removedStrokes) {
           const b = cachedBounds(s);
@@ -959,7 +1028,7 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
             dirtyEraseChunks.current.add(c);
             const chunkCanvas = chunkCanvasesRef.current.get(c) || (c === 0 ? canvasRef.current : null);
             if (!chunkCanvas) continue;
-            const cr = prepareChunk(c, chunkCanvas, false);
+            const cr = prepareChunk(c, chunkCanvas, false, dims);
             if (cr) {
               eraseStrokeMask(cr.ctx, s);
             }
@@ -995,7 +1064,7 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
       const ui = session.ui;
       const hardwareEraser = isEraserPointer(e);
 
-      if (isStylusPointer(e)) {
+      if (isStylusPointer(e) && !settings.zoomMode) {
         palmState.isPenDrawing = true;
         palmState.lastPenTimestamp = Date.now();
         recordGlobalPenDown(palmState.lastPenTimestamp);
@@ -1029,6 +1098,7 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
             longPress = null;
             if (live.current?.kind === 'draw' || live.current?.kind === 'lasso') {
               activeDrawSessionRef.current = null;
+              cachedDimsRef.current = null;
               live.current = null; // 진행 중이던 필기 취소
               requestDraw();
             }
@@ -1044,7 +1114,7 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
         cancelLongPress();
       }
 
-      if (ui.readOnly || (!isDrawPointer(e) && !hardwareEraser) || effectiveTool === 'none') return;
+      if (ui.readOnly || settings.zoomMode || (!isDrawPointer(e) && !hardwareEraser) || effectiveTool === 'none') return;
       // Excalidraw 방식 단일 포인터 잠금: 이미 다른 pointerId로 필기 중이면 보조 포인터 진입 차단
       if (live.current !== null && live.current.pointerId !== e.pointerId) {
         e.preventDefault();
@@ -1054,7 +1124,9 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
       e.preventDefault();
       e.stopPropagation();
       // 스타일 무효화(is-inking/touchAction) 전에 치수 및 원점을 선독해 pointerdown 동기 리플로우 차단
+      cachedDimsRef.current = null;
       const preDims = getPageDimensions();
+      cachedDimsRef.current = preDims;
       const preOrigin =
         preDims && session.pageEl
           ? clientPointToPageLocal(0, 0, session.pageEl, viewport, preDims.z)
@@ -1128,6 +1200,8 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
         return;
       } else if (effectiveTool === 'eraser') {
         dirtyEraseChunks.current.clear();
+        activeEraseWetRef.current = prepareWet(true, preDims);
+        lastEraserCursorRectRef.current = null;
         live.current = { kind: 'erase', pointerId: e.pointerId, commandId: undefined, trail: [p] };
         handleEraserPoints([p], settings.eraserSize);
         // 지우개가 페이지에 닿았을 때 삭제된 획이 없으면 Committed Canvas 전체 재렌더를 호출하지 않고 지우개 커서(wet)만 갱신
@@ -1290,6 +1364,9 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
       const l = live.current;
       if (!l) return;
       if (l.pointerId !== e.pointerId && !isStylusPointer(e)) return;
+      const preDims =
+        l.kind === 'draw' || l.kind === 'erase' ? (cachedDimsRef.current ?? getPageDimensions()) : null;
+      cachedDimsRef.current = null;
       const endedDrawSession = activeDrawSessionRef.current;
       activeDrawSessionRef.current = null;
       live.current = null;
@@ -1305,7 +1382,6 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
         }
       }
       // DOM 스타일(classList/touchAction) 변경 전 치수를 선독해 finish() 내 강제 동기 리플로우 차단
-      const preDims = l.kind === 'draw' ? getPageDimensions() : null;
       viewport.classList.remove('is-inking');
       const scheduleThumbnailResume = () => {
         if (resumeThumbnailTimer) clearTimeout(resumeThumbnailTimer);
@@ -1316,7 +1392,7 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
           }
         }, 80);
       };
-      if (l.kind !== 'draw') {
+      if (l.kind !== 'draw' && l.kind !== 'erase') {
         thumbnailPipeline.setPaused(false);
       }
       // 필기 종료 즉시 뷰포트 터치 제스처·스크롤 즉각 복원
@@ -1523,17 +1599,27 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
       } else if (l.kind === 'erase') {
         cancelAnimationFrame(wetFrame.current);
         wetFrame.current = 0;
-        if (wetRef.current) {
+        const er = activeEraseWetRef.current;
+        const prevRect = lastEraserCursorRectRef.current;
+        if (er && prevRect) {
+          er.ctx.clearRect(prevRect.x, prevRect.y, prevRect.w, prevRect.h);
+        } else if (wetRef.current) {
           prepare(wetRef.current, true);
         }
+        activeEraseWetRef.current = null;
+        lastEraserCursorRectRef.current = null;
         if (dirtyEraseChunks.current.size > 0) {
           const chunksToRestore = Array.from(dirtyEraseChunks.current);
           dirtyEraseChunks.current.clear();
-          const allStrokes = session.strokes.getAll();
-          lastBakedStrokeCount.current = allStrokes.length;
-          lastBakedStrokeId.current = allStrokes.length > 0 ? allStrokes[allStrokes.length - 1].id : null;
-          drawChunks(chunksToRestore);
+          const count = session.strokes.getCount?.() ?? session.strokes.getAll().length;
+          const latestId =
+            session.strokes.getLastStrokeId?.() ??
+            (count > 0 ? session.strokes.getAll()[count - 1].id : null);
+          lastBakedStrokeCount.current = count;
+          lastBakedStrokeId.current = latestId;
+          drawChunks(chunksToRestore, undefined, preDims);
         }
+        scheduleThumbnailResume();
         return;
       } else if (l.kind === 'lasso') {
         if (cancelled) {

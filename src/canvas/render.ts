@@ -643,7 +643,7 @@ export function drawStrokeCached(
 
   const safeDpr = Math.max(1, Number.isFinite(dpr) ? dpr : 1);
   let cached = strokeBitmapCache.get(stroke);
-  if (!cached || cached.dpr !== safeDpr) {
+  if (!cached || !(cached.dpr === safeDpr || (cached.dpr >= 2 && safeDpr >= 1 && safeDpr <= 3))) {
     const b = cachedBounds(stroke);
     const pad = Math.max(12, Math.ceil((stroke.size || 4) * 2.5));
     const ox = Math.floor(b.minX - pad);
