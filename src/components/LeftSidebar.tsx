@@ -41,6 +41,7 @@ import { deleteAttachmentsOf } from '../storage/attachmentsCleanup';
 import { getSession } from '../session/NoteSession';
 import { uploadSelectedNotesToDrive } from '../modules/sync/driveSyncEngine';
 import { useSettings } from '../store/settingsStore';
+import type { NoteMode } from '../core/dualMode/types';
 import { PageThumbnailList, extractPageItems } from './PageThumbnailList';
 import {
   FILE_TREE_STALL_MS,
@@ -68,6 +69,8 @@ export function LeftSidebar() {
   const [isSelectMode, setIsSelectMode] = useState(false);
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
   const [showMoveModal, setShowMoveModal] = useState(false);
+  const [newNoteMenuOpen, setNewNoteMenuOpen] = useState(false);
+  const newNoteMenuRef = useRef<HTMLDivElement>(null);
   const [targetMoveFolderId, setTargetMoveFolderId] = useState<string | null>(null);
   const [moveModalCollapsed, setMoveModalCollapsed] = useState<Record<string, boolean>>({});
   const [selectedTrashKeys, setSelectedTrashKeys] = useState<Set<string>>(new Set());
@@ -139,10 +142,28 @@ export function LeftSidebar() {
     );
   }, [sidebarView, q, liveNotes.length, liveFolders.length]);
 
-  const newNote = async () => {
-    const n = emptyNote({ folderId: selectedFolder });
+  useEffect(() => {
+    if (!newNoteMenuOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (!newNoteMenuRef.current?.contains(e.target as Node)) setNewNoteMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setNewNoteMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [newNoteMenuOpen]);
+
+  const newNote = async (mode: NoteMode = 'text') => {
+    setNewNoteMenuOpen(false);
+    const n = emptyNote({ folderId: selectedFolder, noteMode: mode });
     await db.notes.add(n);
     indexNote(n);
+    useSettings.getState().setTool(mode === 'drawing' ? 'pencil' : 'none');
     openTab(n.id);
   };
 
@@ -742,9 +763,40 @@ export function LeftSidebar() {
               />
             </div>
             <div className="mt-2 flex gap-1">
-              <button className="btn-ghost flex-1 justify-center" onClick={() => void newNote()} title="새 노트">
-                <FilePlus size={14} /> 노트
-              </button>
+              <div className="relative flex-1" ref={newNoteMenuRef}>
+                <button
+                  type="button"
+                  data-testid="new-note-btn"
+                  className="btn-ghost w-full justify-center"
+                  onClick={() => setNewNoteMenuOpen((o) => !o)}
+                  title="새 노트 (드로잉/텍스트 모드 선택)"
+                >
+                  <FilePlus size={14} /> 노트
+                </button>
+                {newNoteMenuOpen && (
+                  <div
+                    data-testid="new-note-mode-menu"
+                    className="absolute left-0 top-full z-40 mt-1 w-44 rounded-lg border border-slate-200 bg-white p-1 shadow-lg"
+                  >
+                    <button
+                      type="button"
+                      data-testid="new-note-drawing-btn"
+                      className="menu-item text-xs"
+                      onClick={() => void newNote('drawing')}
+                    >
+                      <Pencil size={13} className="text-indigo-600" /> 드로잉 전용 노트
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="new-note-text-btn"
+                      className="menu-item text-xs"
+                      onClick={() => void newNote('text')}
+                    >
+                      <FileText size={13} className="text-emerald-600" /> 텍스트 전용 노트
+                    </button>
+                  </div>
+                )}
+              </div>
               <button className="btn-ghost flex-1 justify-center" onClick={() => void newFolder()} title="새 폴더">
                 <FolderPlus size={14} /> 폴더
               </button>

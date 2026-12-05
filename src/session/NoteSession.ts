@@ -2,8 +2,20 @@ import { Editor } from '@tiptap/core';
 import type { Node as PMNode } from '@tiptap/pm/model';
 import { CompositeHistoryManager, newCommandId } from '../core/history/CompositeHistoryManager';
 import { StrokeStore, newStrokeId, type PageYRange, type Stroke } from '../core/strokes/StrokeStore';
-import { translatePoints } from '../core/geometry/geometry';
+import { translatePoints, type StrokePoint } from '../core/geometry/geometry';
 import { newTextObjectId, type NoteTextObject } from '../core/text/textObjects';
+import {
+  DEFAULT_INKBOX_HEIGHT,
+  DEFAULT_INKBOX_WIDTH,
+  newInkBoxId,
+  type InkBoxElement,
+  type NoteMode,
+} from '../core/dualMode/types';
+import {
+  convertDrawingModeToText,
+  convertTextModeToDrawing,
+  type DualModeStateSnapshot,
+} from '../core/dualMode/modeConverter';
 import { decodeText, UnencodableCharError } from '../core/codec/textCodec';
 import { validateImageFiles, sanitizeDocumentTitle } from '../core/files/validation';
 import { appendBubbleText, clampBubbleText, consumeAiTurn, MAX_BUBBLE_CHAR_LENGTH } from '../core/bubble/limits';
@@ -200,6 +212,8 @@ export class NoteSession {
   private cleanAnnotations = '[]';
   private cleanTextObjects = '[]';
   private cleanPages = '[]';
+  private cleanNoteMode: NoteMode = 'text';
+  private cleanInkBoxes = '[]';
   private dirtyTimer: ReturnType<typeof setTimeout> | null = null;
   private draftTimer: ReturnType<typeof setTimeout> | null = null;
   private relatedTimer: ReturnType<typeof setTimeout> | null = null;
@@ -237,10 +251,14 @@ export class NoteSession {
       typeof savedPos?.zoom === 'number' && Number.isFinite(savedPos.zoom)
         ? clampNoteZoom(savedPos.zoom)
         : undefined;
+    const initialNoteMode: NoteMode =
+      record.noteMode ?? ((record.strokes?.length ?? 0) > 0 ? 'drawing' : 'text');
     this.navState = { ...this.navState, visible: restoredPageIndex };
     this.patch({
       annotations: record.annotations ?? [],
       textObjects: record.textObjects ?? [],
+      noteMode: initialNoteMode,
+      inkBoxes: record.inkBoxes ?? [],
       pages: initialPages,
       currentPageIndex: restoredPageIndex,
       ...(restoredZoom !== undefined ? { zoom: restoredZoom } : {}),
@@ -264,10 +282,10 @@ export class NoteSession {
       rawContent as { type?: string; content?: Array<{ type?: string; attrs?: Record<string, unknown> }> },
       initialPages,
     );
-    const initialEditable = settings.tool === 'none';
+    const initialEditable = initialNoteMode !== 'drawing' && settings.tool === 'none';
     this.host.className = 'editor-host';
     const blockInDrawingMode = (_view: unknown, event: Event) => {
-      if (useSettings.getState().tool !== 'none') {
+      if (this.ui.noteMode === 'drawing' || useSettings.getState().tool !== 'none') {
         event.preventDefault();
         this.blurEditor();
         return true;
@@ -363,6 +381,8 @@ export class NoteSession {
     this.cleanAnnotations = JSON.stringify(this.ui.annotations);
     this.cleanTextObjects = JSON.stringify(this.ui.textObjects ?? []);
     this.cleanPages = JSON.stringify(this.ui.pages);
+    this.cleanNoteMode = this.ui.noteMode;
+    this.cleanInkBoxes = JSON.stringify(this.ui.inkBoxes ?? []);
     this.patch({ dirty: false });
   }
 
@@ -400,7 +420,9 @@ export class NoteSession {
       this.hasStrokesChanged() ||
       JSON.stringify(this.ui.annotations) !== this.cleanAnnotations ||
       JSON.stringify(this.ui.textObjects ?? []) !== this.cleanTextObjects ||
-      JSON.stringify(this.ui.pages) !== this.cleanPages;
+      JSON.stringify(this.ui.pages) !== this.cleanPages ||
+      this.ui.noteMode !== this.cleanNoteMode ||
+      JSON.stringify(this.ui.inkBoxes ?? []) !== this.cleanInkBoxes;
     if (dirty !== this.ui.dirty) this.patch({ dirty });
     if (dirty) this.scheduleDraft();
     else drafts.clear(this.id);
@@ -414,6 +436,8 @@ export class NoteSession {
         strokes: this.strokes.getAll(),
         annotations: this.ui.annotations,
         textObjects: this.ui.textObjects ?? [],
+        noteMode: this.ui.noteMode,
+        inkBoxes: this.ui.inkBoxes ?? [],
         pages: this.ui.pages,
         at: Date.now(),
       });
@@ -436,6 +460,8 @@ export class NoteSession {
       this.patch({
         annotations: d.annotations ?? [],
         textObjects: (d as any).textObjects ?? [],
+        ...(d.noteMode ? { noteMode: d.noteMode } : {}),
+        ...(d.inkBoxes ? { inkBoxes: d.inkBoxes } : {}),
         ...(d.pages && d.pages.length > 0 ? { pages: d.pages } : {}),
       });
       this.history.clear();
@@ -1092,6 +1118,194 @@ export class NoteSession {
     }
   }
 
+  // ---------- Dual Mode (Drawing / Text) & InkBox Management ----------
+  addInkBox(
+    partial: Partial<Omit<InkBoxElement, 'id' | 'createdAt' | 'updatedAt'>> = {},
+    recordHistory = true,
+  ): InkBoxElement {
+    const existing = this.ui.inkBoxes ?? [];
+    const defaultPageId = this.ui.pages[this.ui.currentPageIndex]?.id ?? this.ui.pages[0]?.id ?? 'page-1';
+    const nextY =
+      typeof partial.y === 'number'
+        ? partial.y
+        : existing.reduce((maxBottom, b) => Math.max(maxBottom, b.y + b.height + 24), 40);
+    const now = Date.now();
+    const box: InkBoxElement = {
+      id: newInkBoxId(),
+      pageId: partial.pageId ?? defaultPageId,
+      x: partial.x ?? 48,
+      y: nextY,
+      width: partial.width ?? DEFAULT_INKBOX_WIDTH,
+      height: partial.height ?? DEFAULT_INKBOX_HEIGHT,
+      strokes: partial.strokes ?? [],
+      zIndex: partial.zIndex ?? existing.length + 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.patch({ inkBoxes: [...existing, box] });
+    this.scheduleDirtyCheck();
+    if (recordHistory) {
+      this.history.push({
+        id: newCommandId(),
+        type: 'inkbox-add',
+        timestamp: Date.now(),
+        undo: () => {
+          this.patch({ inkBoxes: (this.ui.inkBoxes ?? []).filter((b) => b.id !== box.id) });
+          this.scheduleDirtyCheck();
+        },
+        redo: () => {
+          this.patch({ inkBoxes: [...(this.ui.inkBoxes ?? []), box] });
+          this.scheduleDirtyCheck();
+        },
+      });
+    }
+    return box;
+  }
+
+  updateInkBox(id: string, patch: Partial<InkBoxElement>, recordHistory = true) {
+    const list = this.ui.inkBoxes ?? [];
+    const idx = list.findIndex((b) => b.id === id);
+    if (idx === -1) return;
+    const prev = list[idx];
+    const updated: InkBoxElement = { ...prev, ...patch, updatedAt: Date.now() };
+    const next = [...list];
+    next[idx] = updated;
+    this.patch({ inkBoxes: next });
+    this.scheduleDirtyCheck();
+    if (recordHistory) {
+      this.history.push({
+        id: newCommandId(),
+        type: 'inkbox-update',
+        timestamp: Date.now(),
+        undo: () => {
+          const cur = this.ui.inkBoxes ?? [];
+          const i = cur.findIndex((b) => b.id === id);
+          if (i !== -1) {
+            const revert = [...cur];
+            revert[i] = prev;
+            this.patch({ inkBoxes: revert });
+            this.scheduleDirtyCheck();
+          }
+        },
+        redo: () => {
+          const cur = this.ui.inkBoxes ?? [];
+          const i = cur.findIndex((b) => b.id === id);
+          if (i !== -1) {
+            const reapply = [...cur];
+            reapply[i] = updated;
+            this.patch({ inkBoxes: reapply });
+            this.scheduleDirtyCheck();
+          }
+        },
+      });
+    }
+  }
+
+  deleteInkBox(id: string, recordHistory = true) {
+    const list = this.ui.inkBoxes ?? [];
+    const target = list.find((b) => b.id === id);
+    if (!target) return;
+    this.patch({ inkBoxes: list.filter((b) => b.id !== id) });
+    this.scheduleDirtyCheck();
+    if (recordHistory) {
+      this.history.push({
+        id: newCommandId(),
+        type: 'inkbox-delete',
+        timestamp: Date.now(),
+        undo: () => {
+          this.patch({ inkBoxes: [...(this.ui.inkBoxes ?? []), target] });
+          this.scheduleDirtyCheck();
+        },
+        redo: () => {
+          this.patch({ inkBoxes: (this.ui.inkBoxes ?? []).filter((b) => b.id !== id) });
+          this.scheduleDirtyCheck();
+        },
+      });
+    }
+  }
+
+  private applyModeSnapshot(snap: DualModeStateSnapshot) {
+    try {
+      const node = this.editor.schema.nodeFromJSON(snap.docJson);
+      this.editor.view.dispatch(
+        this.editor.state.tr
+          .replaceWith(0, this.editor.state.doc.content.size, node.content)
+          .setMeta('addToHistory', false)
+          .setMeta(ASSIGN_IDS_META, true),
+      );
+    } catch {
+      /* ignore schema mismatch on detached mock editor */
+    }
+    this.strokes.reset(snap.pageStrokes, true);
+    this.patch({
+      noteMode: snap.noteMode,
+      inkBoxes: snap.inkBoxes,
+      textObjects: snap.textObjects,
+      editingTextObjectId: null,
+      lassoIds: [],
+      moveMode: false,
+    });
+    if (snap.noteMode === 'drawing' && useSettings.getState().tool === 'none') {
+      useSettings.getState().setTool('pencil');
+    } else if (snap.noteMode === 'text' && useSettings.getState().tool !== 'none') {
+      useSettings.getState().setTool('none');
+    }
+    this.syncEditorEditability();
+    this.scheduleDirtyCheck();
+  }
+
+  switchNoteMode(targetMode: NoteMode, recordHistory = true): boolean {
+    if (this.ui.readOnly) return false;
+    const currentMode = this.ui.noteMode;
+    if (currentMode === targetMode) return false;
+
+    const prevSnap: DualModeStateSnapshot = {
+      noteMode: currentMode,
+      docJson: this.editor.getJSON(),
+      pageStrokes: this.strokes.getAll().map((s) => ({
+        ...s,
+        points: s.points.map((pt) => [...pt] as StrokePoint),
+      })),
+      inkBoxes: (this.ui.inkBoxes ?? []).map((b) => ({
+        ...b,
+        strokes: b.strokes.map((s) => ({
+          ...s,
+          points: s.points.map((pt) => [...pt] as StrokePoint),
+        })),
+      })),
+      textObjects: (this.ui.textObjects ?? []).map((t) => ({ ...t })),
+    };
+
+    const nextSnap =
+      targetMode === 'drawing'
+        ? convertTextModeToDrawing({
+            docJson: prevSnap.docJson,
+            pageStrokes: prevSnap.pageStrokes,
+            inkBoxes: prevSnap.inkBoxes,
+            textObjects: prevSnap.textObjects,
+            pages: this.ui.pages,
+          })
+        : convertDrawingModeToText({
+            docJson: prevSnap.docJson,
+            pageStrokes: prevSnap.pageStrokes,
+            inkBoxes: prevSnap.inkBoxes,
+            textObjects: prevSnap.textObjects,
+            pages: this.ui.pages,
+          });
+
+    this.applyModeSnapshot(nextSnap);
+    if (recordHistory) {
+      this.history.push({
+        id: newCommandId(),
+        type: 'mode-switch',
+        timestamp: Date.now(),
+        undo: () => this.applyModeSnapshot(prevSnap),
+        redo: () => this.applyModeSnapshot(nextSnap),
+      });
+    }
+    return true;
+  }
+
   setCurrentPageIndex(index: number) {
     const clamped = Math.max(0, Math.min(this.ui.pages.length - 1, index));
     this.navState = { ...this.navState, visible: clamped };
@@ -1251,7 +1465,7 @@ export class NoteSession {
   syncEditorEditability(readOnly?: boolean) {
     if (!this.editor || this.editor.isDestroyed) return;
     const isReadOnly = readOnly ?? this.ui.readOnly;
-    const canEdit = !isReadOnly && useSettings.getState().tool === 'none';
+    const canEdit = !isReadOnly && this.ui.noteMode !== 'drawing' && useSettings.getState().tool === 'none';
     if (this.editor.isEditable !== canEdit) {
       this.editor.setEditable(canEdit);
     }
@@ -2065,6 +2279,8 @@ export class NoteSession {
         strokes,
         annotations,
         textObjects: this.ui.textObjects ?? [],
+        noteMode: this.ui.noteMode,
+        inkBoxes: this.ui.inkBoxes ?? [],
         pages,
         fileLastModified,
         syncDirty: true,
@@ -2113,6 +2329,8 @@ export class NoteSession {
       pages?: NotePage[];
       annotations?: Annotation[];
       textObjects?: NoteTextObject[];
+      noteMode?: NoteMode;
+      inkBoxes?: InkBoxElement[];
     } | null,
     remoteSidecarModifiedTime?: string | null,
   ) {
@@ -2139,6 +2357,8 @@ export class NoteSession {
         pages: nextPages,
         ...(sidecar.annotations ? { annotations: sidecar.annotations } : {}),
         ...(sidecar.textObjects ? { textObjects: sidecar.textObjects } : {}),
+        ...(sidecar.noteMode ? { noteMode: sidecar.noteMode } : {}),
+        ...(sidecar.inkBoxes ? { inkBoxes: sidecar.inkBoxes } : {}),
         currentPageIndex: Math.min(this.ui.currentPageIndex, Math.max(0, nextPages.length - 1)),
       });
     }
@@ -2152,6 +2372,8 @@ export class NoteSession {
       pages: nextPages,
       annotations: sidecar?.annotations ?? this.ui.annotations,
       textObjects: sidecar?.textObjects ?? this.ui.textObjects,
+      noteMode: sidecar?.noteMode ?? this.ui.noteMode,
+      inkBoxes: sidecar?.inkBoxes ?? this.ui.inkBoxes,
       driveFileId,
       remoteModifiedTime,
       ...(remoteSidecarModifiedTime !== undefined ? { remoteSidecarModifiedTime } : {}),
