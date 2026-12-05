@@ -328,14 +328,19 @@ export function InkCanvas({ session, viewportRef, active, onDrawingLockChange }:
       const canvas = wetRef.current;
       const dims = premeasured ?? getPageDimensions();
       if (!canvas || !dims) return null;
-      const { pageW, pageH, dpr, z, viewport } = dims;
+      const { pageW, pageH, dpr, z, viewport, viewportHeight } = dims;
+      const safeZ = z > 0 ? z : 1;
+      const targetWinH = Math.max(
+        CHUNK_HEIGHT,
+        Math.min(CHUNK_HEIGHT * 2, Math.ceil(viewportHeight / safeZ) + 600),
+      );
 
       let wetTop = 0;
       let wetHeight = pageH;
-      if (pageH > CHUNK_HEIGHT * 2) {
-        const vTopPage = viewport.scrollTop / (z > 0 ? z : 1);
-        wetTop = Math.max(0, Math.floor(vTopPage / CHUNK_HEIGHT) * CHUNK_HEIGHT);
-        wetHeight = Math.min(pageH - wetTop, CHUNK_HEIGHT * 2);
+      if (pageH > targetWinH) {
+        const vTopPage = viewport.scrollTop / safeZ;
+        wetTop = Math.max(0, Math.floor(Math.max(0, vTopPage - 200) / 400) * 400);
+        wetHeight = Math.min(pageH - wetTop, targetWinH);
       }
 
       const w = Math.max(1, Math.round(pageW * dpr));
@@ -756,19 +761,17 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
     const unsubscribe = session.strokes.subscribe(() => {
       // 펜 필기/지우개 드래그 중에는 실시간 활성 획·지우기 마스크를 방해하지 않음
       if (live.current !== null && (live.current.kind === 'draw' || live.current.kind === 'erase')) return;
-      const allStrokes = session.strokes.getAll();
-      const latestId = allStrokes.length > 0 ? allStrokes[allStrokes.length - 1].id : null;
-      if (
-        allStrokes.length > 0 &&
-        allStrokes.length === lastBakedStrokeCount.current &&
-        latestId === lastBakedStrokeId.current
-      ) {
+      const count = session.strokes.getCount?.() ?? session.strokes.getAll().length;
+      const latestId =
+        session.strokes.getLastStrokeId?.() ??
+        (count > 0 ? session.strokes.getAll()[count - 1].id : null);
+      if (count > 0 && count === lastBakedStrokeCount.current && latestId === lastBakedStrokeId.current) {
         // pointerup 시 이미 drawImage 로 Committed Canvas 에 직접 베이크 완료된 획이므로 중복 Full Redraw 생략
         lastBakedStrokeCount.current = -1;
         lastBakedStrokeId.current = null;
         return;
       }
-      lastBakedStrokeCount.current = allStrokes.length;
+      lastBakedStrokeCount.current = count;
       lastBakedStrokeId.current = latestId;
       requestDraw();
     });
@@ -880,6 +883,7 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
     const viewport = viewportRef.current;
     if (!viewport) return;
     let longPress: { timer: ReturnType<typeof setTimeout>; x: number; y: number; pointerId: number; pointerType: string } | null = null;
+    let resumeThumbnailTimer: ReturnType<typeof setTimeout> | null = null;
     let moveRaf = 0;
     const palmState: PalmRejectionState = { isPenDrawing: false, lastPenTimestamp: 0 };
     const activeTouchIds = new Set<number>();
@@ -1064,7 +1068,11 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
           originY: preOrigin.y,
         };
       }
-      // S-Pen 필기 중에는 사이드바 썸네일 생성 큐를 즉시 일시 정지해 240Hz 프레임 드랍 원천 차단
+      // S-Pen 필기 중에는 사이드바 썸네일 생성 큐를 즉시 일시 정지해 240Hz 프레임 드랍 및 PDF 워커 경쟁 차단
+      if (resumeThumbnailTimer) {
+        clearTimeout(resumeThumbnailTimer);
+        resumeThumbnailTimer = null;
+      }
       thumbnailPipeline.setPaused(true);
       // 2.3 제스처 판정 대기 차단: 호버 없이 바로 닿은 펜도 첫 샘플부터 스크롤 판정 지연 없이 필기
       viewport.style.touchAction = 'none';
@@ -1299,7 +1307,18 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
       // DOM 스타일(classList/touchAction) 변경 전 치수를 선독해 finish() 내 강제 동기 리플로우 차단
       const preDims = l.kind === 'draw' ? getPageDimensions() : null;
       viewport.classList.remove('is-inking');
-      thumbnailPipeline.setPaused(false);
+      const scheduleThumbnailResume = () => {
+        if (resumeThumbnailTimer) clearTimeout(resumeThumbnailTimer);
+        resumeThumbnailTimer = setTimeout(() => {
+          resumeThumbnailTimer = null;
+          if (live.current === null) {
+            thumbnailPipeline.setPaused(false);
+          }
+        }, 80);
+      };
+      if (l.kind !== 'draw') {
+        thumbnailPipeline.setPaused(false);
+      }
       // 필기 종료 즉시 뷰포트 터치 제스처·스크롤 즉각 복원
       viewport.style.touchAction = '';
       onDrawingLockChangeRef.current?.(false);
@@ -1362,14 +1381,16 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
             }
             draw();
             reportDrawPerf(1);
+            scheduleThumbnailResume();
             return;
           }
 
           // 2) 미렌더링 잔여 점이 있으면 Active Canvas 에 마저 증분 렌더링 + 끝꼬리 완성
+          let wetWr: ReturnType<typeof prepareWet> = null;
           if (wetCanvas) {
-            const wr = prepareWet(false, preDims);
-            if (wr) {
-              l.lastRenderedIndex = drawIncrementalStrokeSegment(wr.ctx, finalStroke, l.lastRenderedIndex, {
+            wetWr = prepareWet(false, preDims);
+            if (wetWr) {
+              l.lastRenderedIndex = drawIncrementalStrokeSegment(wetWr.ctx, finalStroke, l.lastRenderedIndex, {
                 isComplete: true,
               });
             }
@@ -1461,11 +1482,11 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
             }
           }
 
-          // 4) 베이크 완료 직후 Active Canvas 의 Dirty-Rect 영역만 초고속 초기화
+          // 4) 베이크 완료 직후 Active Canvas 의 Dirty-Rect 영역만 초고속 초기화 (step 2 wr 재사용)
           if (wetCanvas) {
             wetCanvas.style.opacity = '1';
             wetCanvas.style.mixBlendMode = '';
-            const wr = prepareWet(false, dims);
+            const wr = wetWr ?? prepareWet(false, dims);
             if (wr) {
               const clearPad = Math.max(20, (finalStroke.size || 4) + 20);
               const clearX = Math.max(0, Math.floor(sBounds.minX - clearPad));
@@ -1483,15 +1504,20 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
 
           if (allChunksBaked) {
             lastBakedStrokeId.current = finalStroke.id;
-            lastBakedStrokeCount.current = session.strokes.getAll().length + 1;
+            const prevCount = session.strokes.getCount?.() ?? session.strokes.getAll().length;
+            lastBakedStrokeCount.current = prevCount + 1;
           }
           session.strokes.addStroke(finalStroke);
           updateChunkCount(dims);
           reportDrawPerf(endChunk - startChunk + 1);
+          scheduleThumbnailResume();
         } else if (wetCanvas) {
           wetCanvas.style.opacity = '1';
           wetCanvas.style.mixBlendMode = '';
           prepareWet(true);
+          scheduleThumbnailResume();
+        } else {
+          scheduleThumbnailResume();
         }
         return;
       } else if (l.kind === 'erase') {
@@ -1602,6 +1628,10 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
     window.addEventListener('pointercancel', onCancel);
     return () => {
       cancelLongPress();
+      if (resumeThumbnailTimer) {
+        clearTimeout(resumeThumbnailTimer);
+        resumeThumbnailTimer = null;
+      }
       activeDrawSessionRef.current = null;
       cancelAnimationFrame(moveRaf);
       cancelAnimationFrame(frame.current);

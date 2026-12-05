@@ -414,29 +414,50 @@ export class PdfZoomRenderer {
     pageNumber: number;
     canvas: HTMLCanvasElement;
     targetWidth?: number;
+    shouldAbort?: () => boolean;
+    onCancelReady?: (cancel: () => void) => void;
   }): Promise<boolean> {
-    const { noteId, pdfSrc, pageNumber, canvas, targetWidth = 180 } = params;
+    const { noteId, pdfSrc, pageNumber, canvas, targetWidth = 180, shouldAbort, onCancelReady } = params;
+    if (shouldAbort?.()) return false;
     let doc: PdfDocumentLike;
     try {
       doc = await this.getDocument(noteId, pdfSrc);
     } catch {
       return false;
     }
-    if (pageNumber < 1 || pageNumber > doc.numPages) return false;
+    if (shouldAbort?.() || pageNumber < 1 || pageNumber > doc.numPages) return false;
     let page: PdfPageLike | null = null;
     try {
       page = await doc.getPage(pageNumber);
+      if (shouldAbort?.()) return false;
       const baseVp = page.getViewport({ scale: 1 });
       const scale = Math.max(0.1, targetWidth / Math.max(1, baseVp.width));
       const vp = page.getViewport({ scale });
       canvas.width = Math.max(1, Math.round(vp.width));
       canvas.height = Math.max(1, Math.round(vp.height));
       const task = page.render({ canvas, viewport: vp, background: '#ffffff' });
+      onCancelReady?.(() => {
+        try {
+          task.cancel?.();
+        } catch {
+          /* ignore */
+        }
+      });
+      if (shouldAbort?.()) {
+        try {
+          task.cancel?.();
+        } catch {
+          /* ignore */
+        }
+        return false;
+      }
       await task.promise;
+      if (shouldAbort?.()) return false;
       return true;
     } catch {
       return false;
     } finally {
+      onCancelReady?.(() => {});
       try {
         page?.cleanup?.();
       } catch {

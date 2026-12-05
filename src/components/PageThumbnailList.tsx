@@ -436,15 +436,34 @@ export function PageThumbnailList({ session }: { session: NoteSession | null }) 
   }, [session?.id, scheduleVisibleThumbnails]);
 
   // 특정 페이지 필기 추가/수정/삭제 시 해당 페이지의 thumbnailCache[pageNumber]만 무효화하여 1장만 재굽기
+  // pointerup 동기 커밋 경로에서 72+페이지 사이드바 리렌더를 분리하기 위해 다음 태스크(setTimeout 0)로 이관
   useEffect(() => {
     if (!session?.strokes?.subscribePageChanges) return;
+    const pendingPages = new Set<number>();
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
     const unsub = session.strokes.subscribePageChanges((changedPages) => {
       for (const pageNum of changedPages) {
-        thumbnailPipeline.invalidatePage(session.id, pageNum);
+        pendingPages.add(pageNum);
       }
-      scheduleVisibleThumbnails(false);
+      if (flushTimer === null) {
+        flushTimer = setTimeout(() => {
+          flushTimer = null;
+          if (pendingPages.size === 0) return;
+          for (const pageNum of pendingPages) {
+            thumbnailPipeline.invalidatePage(session.id, pageNum);
+          }
+          pendingPages.clear();
+          scheduleVisibleThumbnails(false);
+        }, 0);
+      }
     });
-    return unsub;
+    return () => {
+      if (flushTimer !== null) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      unsub();
+    };
   }, [session, scheduleVisibleThumbnails]);
 
   // 세션 전환 시 사용자 수동 스크롤 플래그 초기화
