@@ -27,7 +27,7 @@ import {
   normalizeFontSizeCss,
   readCursorFontSizePx,
 } from '../editor/extensions/fontSize';
-import { db, uid, type NoteRecord } from '../storage/db';
+import { db, putNoteWithMeta, uid, updateNoteWithMeta, type NoteRecord } from '../storage/db';
 import { drafts } from '../storage/drafts';
 import { readHandle, writeHandle } from '../storage/localFiles';
 import { extOfMime, saveAttachmentExclusive, saveImageExclusive } from '../storage/opfs';
@@ -204,6 +204,7 @@ export class NoteSession {
   private draftTimer: ReturnType<typeof setTimeout> | null = null;
   private relatedTimer: ReturnType<typeof setTimeout> | null = null;
   private titleSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  private savePostProcessTimer: ReturnType<typeof setTimeout> | null = null;
   isManualTitle = false;
   lastAutoTitle: string | null = null;
   private unsubs: Array<() => void> = [];
@@ -302,7 +303,7 @@ export class NoteSession {
     this.editor.view.dispatch(this.editor.state.tr.setMeta(ASSIGN_IDS_META, true).setMeta('addToHistory', false));
     this.captureClean();
     this.restoreDraftIfNewer();
-    this.refreshRelatedNotes();
+    this.scheduleRelatedNotesRefresh(250);
 
     const initialHeader = this.extractTopHeader();
     const cleanHeader = initialHeader ? sanitizeDocumentTitle(initialHeader) : null;
@@ -1327,9 +1328,8 @@ export class NoteSession {
     }
     this.lastAutoTitle = clean;
     this.record.title = clean;
-    await db.notes.update(this.id, { title: clean, updatedAt: Date.now() });
-    const fresh = await db.notes.get(this.id);
-    if (fresh) indexNote(fresh);
+    await updateNoteWithMeta(this.id, { title: clean, updatedAt: Date.now() }, db);
+    offlineLinker.updateTitle(this.id, clean);
   }
 
   // ---------- annotations ----------
@@ -2070,12 +2070,18 @@ export class NoteSession {
         syncDirty: true,
         updatedAt: Date.now(),
       };
-      await db.notes.put(updated);
+      await putNoteWithMeta(updated, db);
       this.record = updated;
       drafts.clear(this.id);
       this.captureClean();
-      indexNote(updated);
-      this.refreshRelatedNotes();
+      if (this.savePostProcessTimer) clearTimeout(this.savePostProcessTimer);
+      this.savePostProcessTimer = setTimeout(() => {
+        this.savePostProcessTimer = null;
+        if (this.editor.isDestroyed) return;
+        indexNote(updated);
+        const relatedNotes = offlineLinker.recommendSimilarDocuments(this.id, 5);
+        this.patch({ relatedNotes });
+      }, 0);
       return true;
     } finally {
       this.saving = false;
@@ -2159,7 +2165,7 @@ export class NoteSession {
       syncDirty: false,
       updatedAt: syncedAt,
     };
-    await db.notes.put(updated);
+    await putNoteWithMeta(updated);
     this.record = updated;
     drafts.clear(this.id);
     this.captureClean();
@@ -2181,7 +2187,7 @@ export class NoteSession {
       );
       this.history.clear();
       const updated = { ...this.record, content: this.editor.getJSON(), markdown: d.text, encoding: d.encoding, eol: d.eol, fileLastModified: d.lastModified, updatedAt: Date.now() };
-      await db.notes.put(updated);
+      await putNoteWithMeta(updated, db);
       this.record = updated;
       drafts.clear(this.id);
       this.captureClean();
@@ -2246,6 +2252,7 @@ export class NoteSession {
     if (this.draftTimer) clearTimeout(this.draftTimer);
     if (this.relatedTimer) clearTimeout(this.relatedTimer);
     if (this.titleSyncTimer) clearTimeout(this.titleSyncTimer);
+    if (this.savePostProcessTimer) clearTimeout(this.savePostProcessTimer);
     pdfZoomRenderer.evictNote(this.id);
     thumbnailPipeline.evictNote(this.id);
     this.editor.destroy();

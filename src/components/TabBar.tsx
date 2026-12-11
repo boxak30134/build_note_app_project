@@ -19,7 +19,13 @@ export function TabBar() {
     toggleSplit,
     openInSecondary,
   } = useTabs();
-  const notes = useLiveQuery(() => db.notes.bulkGet(openDocTabs), [openDocTabs.join('|')]);
+  const notes = useLiveQuery(async () => {
+    if (db.noteMeta && typeof db.noteMeta.bulkGet === 'function') {
+      const metas = await db.noteMeta.bulkGet(openDocTabs);
+      if (metas.some(Boolean)) return metas;
+    }
+    return db.notes.bulkGet(openDocTabs);
+  }, [openDocTabs.join('|')]);
   const dirtyMap = useSessions((s) => s.sessions);
   const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
@@ -98,7 +104,7 @@ export function TabBar() {
               onAuxClick={(e) => e.button === 1 && void requestCloseTab(id)}
               title={n?.title ? `${n.title} (드래그 또는 Alt+←/→로 탭 이동)` : '드래그 또는 Alt+←/→로 탭 이동'}
             >
-              {n?.fileHandle ? <HardDrive size={12} className="shrink-0" /> : <FileText size={12} className="shrink-0" />}
+              {n && ('hasFileHandle' in n ? n.hasFileHandle : Boolean(n.fileHandle)) ? <HardDrive size={12} className="shrink-0" /> : <FileText size={12} className="shrink-0" />}
               <span className="min-w-0 flex-1 truncate">{n?.title ?? '…'}</span>
               {splitOpen && isPrimary && (
                 <span className={`shrink-0 rounded px-1 text-[10px] font-semibold ${focusedPane === 'primary' ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100 text-slate-500'}`}>

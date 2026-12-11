@@ -171,6 +171,34 @@ export class OfflineDocumentLinker {
   }
 
   /**
+   * 3-1. 제목 변경 시 전체 본문을 재토크나이징하지 않고 제목 토큰만 증분 갱신 (O(|title|))
+   */
+  public updateTitle(docId: string, newTitle: string): void {
+    const existing = this.docs.get(docId);
+    if (!existing) {
+      this.upsertDocument({ id: docId, title: newTitle, content: '', updatedAt: Date.now() });
+      return;
+    }
+    if (existing.title === newTitle) return;
+
+    const oldTitleTokens = this.tokenize(existing.title);
+    for (const t of oldTitleTokens) {
+      const nextCount = (existing.termFreq.get(t) || 0) - 2;
+      if (nextCount > 0) existing.termFreq.set(t, nextCount);
+      else existing.termFreq.delete(t);
+    }
+
+    const newTitleTokens = this.tokenize(newTitle);
+    for (const t of newTitleTokens) {
+      existing.termFreq.set(t, (existing.termFreq.get(t) || 0) + 2);
+    }
+
+    existing.length = Math.max(0, existing.length - oldTitleTokens.length * 2 + newTitleTokens.length * 2);
+    existing.title = newTitle;
+    this.isDirty = true;
+  }
+
+  /**
    * 4. 문서 삭제
    */
   public removeDocument(docId: string): void {

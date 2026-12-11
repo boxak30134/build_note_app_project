@@ -22,7 +22,19 @@ import {
   CheckSquare,
   CloudUpload,
 } from 'lucide-react';
-import { db, emptyNote, uid, type FolderRecord, type NoteRecord } from '../storage/db';
+import {
+  addNoteWithMeta,
+  bulkDeleteNotesWithMeta,
+  db,
+  deleteNoteWithMeta,
+  emptyNote,
+  ensureNoteMetaPopulated,
+  uid,
+  updateNoteWithMeta,
+  type FolderRecord,
+  type NoteMetaRecord,
+  type NoteRecord,
+} from '../storage/db';
 import { useTabs } from '../store/tabsStore';
 import { confirmDialog, promptDialog, toast } from '../store/uiStore';
 import { validateFileName } from '../core/files/validation';
@@ -37,6 +49,7 @@ import {
 } from '../storage/localFiles';
 import { markdownToJson } from '../editor/extensions';
 import { indexNote, unindexNote } from '../search/searchClient';
+import { offlineLinker } from '../services/offlineDocumentLinker';
 import { deleteAttachmentsOf } from '../storage/attachmentsCleanup';
 import { getSession } from '../session/NoteSession';
 import { uploadSelectedNotesToDrive } from '../modules/sync/driveSyncEngine';
@@ -50,11 +63,26 @@ import {
 } from '../lib/diagnostics/perfMonitor';
 
 type Menu = { x: number; y: number; kind: 'note' | 'folder'; id: string } | null;
+type SidebarNoteItem = (NoteRecord | NoteMetaRecord) & {
+  hasFileHandle?: boolean;
+  fileHandle?: NoteRecord['fileHandle'];
+  plainText?: string;
+  markdown?: string;
+};
+
+const koCollator = new Intl.Collator('ko');
 
 export function LeftSidebar() {
   const renderStartMs = perfNow();
   const folders = useLiveQuery(() => db.folders.toArray(), []) ?? [];
-  const notes = useLiveQuery(() => db.notes.toArray(), []) ?? [];
+  const notes =
+    useLiveQuery(async (): Promise<SidebarNoteItem[]> => {
+      if (db.noteMeta && typeof db.noteMeta.toArray === 'function') {
+        const metas = await db.noteMeta.toArray();
+        if (metas.length > 0) return metas as SidebarNoteItem[];
+      }
+      return (await db.notes.toArray()) as SidebarNoteItem[];
+    }, []) ?? [];
   const [query, setQuery] = useState('');
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const treeScrollRef = useRef<HTMLDivElement>(null);
@@ -76,8 +104,8 @@ export function LeftSidebar() {
   const openTab = useTabs((s) => s.openTab);
   const activeSession = getSession(activeId) ?? null;
   const pageItems = useMemo(
-    () => extractPageItems(activeSession),
-    [activeSession, activeSession?.ui.pages, activeSession?.record.content],
+    () => (sidebarView === 'pages' ? extractPageItems(activeSession) : []),
+    [sidebarView, activeSession, activeSession?.ui.pages, activeSession?.record.content],
   );
   const totalPages = pageItems.length;
 
@@ -89,7 +117,7 @@ export function LeftSidebar() {
   const { childrenByParent, notesByFolder, folderNameById } = useMemo(() => {
     const liveIds = new Set(liveFolders.map((f) => f.id));
     const fMap = new Map<string | null, FolderRecord[]>();
-    const nMap = new Map<string | null, NoteRecord[]>();
+    const nMap = new Map<string | null, SidebarNoteItem[]>();
     const nameMap = new Map<string, string>();
 
     for (const f of liveFolders) {
@@ -103,7 +131,7 @@ export function LeftSidebar() {
       list.push(f);
     }
     for (const list of fMap.values()) {
-      list.sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+      list.sort((a, b) => koCollator.compare(a.name, b.name));
     }
 
     for (const n of liveNotes) {
@@ -116,17 +144,53 @@ export function LeftSidebar() {
       list.push(n);
     }
     for (const list of nMap.values()) {
-      list.sort((a, b) => a.title.localeCompare(b.title, 'ko'));
+      list.sort((a, b) => koCollator.compare(a.title, b.title));
     }
 
     return { childrenByParent: fMap, notesByFolder: nMap, folderNameById: nameMap };
   }, [liveFolders, liveNotes]);
 
   const q = query.trim().toLowerCase();
-  const matches = useMemo(
-    () => (q ? liveNotes.filter((n) => n.title.toLowerCase().includes(q) || (n.plainText || n.markdown || '').toLowerCase().includes(q)) : []),
-    [q, liveNotes],
-  );
+  const [bodySearchMatches, setBodySearchMatches] = useState<SidebarNoteItem[] | null>(null);
+  useEffect(() => {
+    if (!q) {
+      setBodySearchMatches(null);
+      return;
+    }
+    let cancelled = false;
+    const t = setTimeout(() => {
+      void (async () => {
+        try {
+          if (typeof db.notes?.filter === 'function') {
+            const matched = await db.notes
+              .filter(
+                (n) =>
+                  !n.deletedAt &&
+                  (n.title.toLowerCase().includes(q) || (n.plainText || n.markdown || '').toLowerCase().includes(q)),
+              )
+              .toArray();
+            if (!cancelled) setBodySearchMatches(matched as SidebarNoteItem[]);
+            return;
+          }
+        } catch {
+          // 모킹 DB 환경에서는 아래 liveNotes 필터 폴백
+        }
+        if (!cancelled) setBodySearchMatches(null);
+      })();
+    }, 150);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [q, liveNotes]);
+
+  const matches = useMemo(() => {
+    if (!q) return [];
+    if (bodySearchMatches) return bodySearchMatches;
+    return liveNotes.filter(
+      (n) => n.title.toLowerCase().includes(q) || (n.plainText || n.markdown || '').toLowerCase().includes(q),
+    );
+  }, [q, bodySearchMatches, liveNotes]);
 
   useEffect(() => {
     if (sidebarView !== 'files') return;
@@ -139,32 +203,49 @@ export function LeftSidebar() {
     );
   }, [sidebarView, q, liveNotes.length, liveFolders.length]);
 
-  const newNote = async () => {
-    const n = emptyNote({ folderId: selectedFolder });
-    await db.notes.add(n);
+  const newNote = async (targetFolderId: string | null = selectedFolder) => {
+    const n = emptyNote({ folderId: targetFolderId });
+    await addNoteWithMeta(n, db);
+    if (targetFolderId) {
+      setExpandedFolders((c) => ({ ...c, [targetFolderId]: true }));
+      setSelectedFolder(targetFolderId);
+    }
     indexNote(n);
     openTab(n.id);
   };
 
-  const newFolder = async () => {
+  const newFolder = async (targetParentId: string | null = selectedFolder) => {
     const name = await promptDialog('새 폴더 이름', '새 폴더', validateFileName);
     if (!name) return;
-    await db.folders.add({ id: uid('folder'), name, parentId: selectedFolder, createdAt: Date.now() });
+    await db.folders.add({ id: uid('folder'), name, parentId: targetParentId, createdAt: Date.now() });
+    if (targetParentId) {
+      setExpandedFolders((c) => ({ ...c, [targetParentId]: true }));
+      setSelectedFolder(targetParentId);
+    }
   };
 
   const rename = async (kind: 'note' | 'folder', id: string) => {
     const cur = kind === 'note' ? notes.find((n) => n.id === id)?.title : folders.find((f) => f.id === id)?.name;
     const name = await promptDialog('이름 변경', cur ?? '', validateFileName);
     if (!name) return;
-    if (kind === 'note') await db.notes.update(id, { title: name });
-    else await db.folders.update(id, { name });
+    if (kind === 'note') {
+      await updateNoteWithMeta(id, { title: name }, db);
+      const s = getSession(id);
+      if (s) {
+        s.record.title = name;
+        s.isManualTitle = name !== '제목 없는 노트' && name.trim() !== '';
+      }
+      offlineLinker.updateTitle(id, name);
+    } else {
+      await db.folders.update(id, { name });
+    }
   };
 
   /** 안전한 삭제: 영구 삭제가 아닌 휴지통 이동 */
   const trash = async (kind: 'note' | 'folder', id: string) => {
     const now = Date.now();
     if (kind === 'note') {
-      await db.notes.update(id, { deletedAt: now });
+      await updateNoteWithMeta(id, { deletedAt: now }, db);
       forceCloseTab(id);
       unindexNote(id);
     } else {
@@ -172,7 +253,7 @@ export function LeftSidebar() {
       await db.folders.where('id').anyOf(ids).modify({ deletedAt: now });
       const affected = notes.filter((n) => n.folderId && ids.includes(n.folderId) && !n.deletedAt);
       for (const n of affected) {
-        await db.notes.update(n.id, { deletedAt: now });
+        await updateNoteWithMeta(n.id, { deletedAt: now }, db);
         forceCloseTab(n.id);
         unindexNote(n.id);
       }
@@ -184,7 +265,7 @@ export function LeftSidebar() {
     if (kind === 'note') {
       const n = notes.find((x) => x.id === id);
       const parentAlive = !n?.folderId || liveFolders.some((f) => f.id === n.folderId);
-      await db.notes.update(id, { deletedAt: null, folderId: parentAlive ? n?.folderId ?? null : null });
+      await updateNoteWithMeta(id, { deletedAt: null, folderId: parentAlive ? n?.folderId ?? null : null }, db);
       const fresh = await db.notes.get(id);
       if (fresh) indexNote(fresh);
     } else {
@@ -195,8 +276,10 @@ export function LeftSidebar() {
       if (!parentAlive) await db.folders.update(id, { parentId: null });
       const restoredNotes = notes.filter((n) => n.folderId && ids.includes(n.folderId));
       for (const n of restoredNotes) {
-        await db.notes.update(n.id, { deletedAt: null });
-        indexNote(n);
+        await updateNoteWithMeta(n.id, { deletedAt: null }, db);
+        const fresh = typeof db.notes.get === 'function' ? await db.notes.get(n.id) : null;
+        if (fresh) indexNote(fresh);
+        else if ('content' in n) indexNote(n as NoteRecord);
       }
     }
   };
@@ -208,19 +291,19 @@ export function LeftSidebar() {
     ]);
     if (ok !== 'ok') return;
     if (kind === 'note') {
-      await db.notes.delete(id);
+      await deleteNoteWithMeta(id, db);
       void deleteAttachmentsOf(id);
     } else {
       const ids = descendantFolderIds(folders, id);
       const ns = notes.filter((n) => n.folderId && ids.includes(n.folderId));
-      await db.notes.bulkDelete(ns.map((n) => n.id));
+      await bulkDeleteNotesWithMeta(ns.map((n) => n.id), db);
       ns.forEach((n) => void deleteAttachmentsOf(n.id));
       await db.folders.bulkDelete(ids);
     }
   };
 
   const moveNote = async (noteId: string, folderId: string | null) => {
-    await db.notes.update(noteId, { folderId });
+    await updateNoteWithMeta(noteId, { folderId }, db);
   };
 
   const toggleKey = (key: string) => {
@@ -292,14 +375,14 @@ export function LeftSidebar() {
       await db.folders.where('id').anyOf(uniqueFolderIds).modify({ deletedAt: now });
       const affected = notes.filter((n) => n.folderId && uniqueFolderIds.includes(n.folderId) && !n.deletedAt);
       for (const n of affected) {
-        await db.notes.update(n.id, { deletedAt: now });
+        await updateNoteWithMeta(n.id, { deletedAt: now }, db);
         forceCloseTab(n.id);
         unindexNote(n.id);
       }
     }
 
     for (const nid of noteIdsToTrash) {
-      await db.notes.update(nid, { deletedAt: now });
+      await updateNoteWithMeta(nid, { deletedAt: now }, db);
       forceCloseTab(nid);
       unindexNote(nid);
     }
@@ -331,7 +414,7 @@ export function LeftSidebar() {
     }
 
     for (const nid of noteIdsToMove) {
-      await db.notes.update(nid, { folderId: targetMoveFolderId });
+      await updateNoteWithMeta(nid, { folderId: targetMoveFolderId }, db);
     }
     for (const fid of folderIdsToMove) {
       await db.folders.update(fid, { parentId: targetMoveFolderId });
@@ -424,15 +507,17 @@ export function LeftSidebar() {
       if (!parentAlive) await db.folders.update(fid, { parentId: null });
       const restoredNotes = notes.filter((n) => n.folderId && ids.includes(n.folderId));
       for (const n of restoredNotes) {
-        await db.notes.update(n.id, { deletedAt: null });
-        indexNote(n);
+        await updateNoteWithMeta(n.id, { deletedAt: null }, db);
+        const fresh = typeof db.notes.get === 'function' ? await db.notes.get(n.id) : null;
+        if (fresh) indexNote(fresh);
+        else if ('content' in n) indexNote(n as NoteRecord);
       }
     }
 
     for (const nid of noteIdsToRestore) {
       const n = notes.find((x) => x.id === nid);
       const parentAlive = !n?.folderId || liveFolders.some((f) => f.id === n.folderId);
-      await db.notes.update(nid, { deletedAt: null, folderId: parentAlive ? n?.folderId ?? null : null });
+      await updateNoteWithMeta(nid, { deletedAt: null, folderId: parentAlive ? n?.folderId ?? null : null }, db);
       const fresh = await db.notes.get(nid);
       if (fresh) indexNote(fresh);
     }
@@ -466,13 +551,13 @@ export function LeftSidebar() {
     const uniqueFolderIds = Array.from(new Set(allFolderIds));
     if (uniqueFolderIds.length > 0) {
       const ns = notes.filter((n) => n.folderId && uniqueFolderIds.includes(n.folderId));
-      await db.notes.bulkDelete(ns.map((n) => n.id));
+      await bulkDeleteNotesWithMeta(ns.map((n) => n.id), db);
       ns.forEach((n) => void deleteAttachmentsOf(n.id));
       await db.folders.bulkDelete(uniqueFolderIds);
     }
 
     if (noteIdsToPurge.length > 0) {
-      await db.notes.bulkDelete(noteIdsToPurge);
+      await bulkDeleteNotesWithMeta(noteIdsToPurge, db);
       noteIdsToPurge.forEach((nid) => void deleteAttachmentsOf(nid));
     }
 
@@ -484,6 +569,7 @@ export function LeftSidebar() {
   const openFiles = async () => {
     try {
       const created = await openLocalFiles(markdownToJson, selectedFolder);
+      if (created.length > 0) void ensureNoteMetaPopulated();
       created.forEach((n) => {
         indexNote(n);
         openTab(n.id);
@@ -513,6 +599,7 @@ export function LeftSidebar() {
       setImporting(`${f.name} — PDF 준비 중...`);
       try {
         const r = await importExternalFile(f, selectedFolder, (msg) => setImporting(`${f.name} — ${msg}`));
+        void ensureNoteMetaPopulated();
         indexNote(r.note);
         openTab(r.note.id);
         const detail = `${r.pages}쪽 · 텍스트 블록 ${r.textBlocks}개 · 페이지 템플릿 ${r.handwritingPages}쪽 · 이미지 ${r.media}개`;
@@ -524,6 +611,7 @@ export function LeftSidebar() {
     if (mdFiles.length > 0) {
       try {
         const created = await importMarkdownFiles(mdFiles, markdownToJson, selectedFolder);
+        if (created.length > 0) void ensureNoteMetaPopulated();
         created.forEach((n) => {
           indexNote(n);
           openTab(n.id);
@@ -545,6 +633,7 @@ export function LeftSidebar() {
       const n = await importDirectory(markdownToJson);
       if (n > 0) {
         toast.success(`문서 ${n}개를 가져왔습니다.`);
+        void ensureNoteMetaPopulated();
         const all = await db.notes.filter((x) => !x.deletedAt).toArray();
         all.forEach(indexNote);
       }
@@ -618,7 +707,7 @@ export function LeftSidebar() {
     );
   };
 
-  const renderNote = (n: NoteRecord, depth: number, sub?: string) => {
+  const renderNote = (n: SidebarNoteItem, depth: number, sub?: string) => {
     const key = `note:${n.id}`;
     const isChecked = selectedKeys.has(key);
     return (
@@ -655,7 +744,7 @@ export function LeftSidebar() {
             className="mr-1 rounded accent-indigo-600"
           />
         )}
-        {n.fileHandle ? <HardDrive size={13} className="shrink-0 text-slate-500" /> : <FileText size={13} className="shrink-0 text-slate-400" />}
+        {n.hasFileHandle || n.fileHandle ? <HardDrive size={13} className="shrink-0 text-slate-500" /> : <FileText size={13} className="shrink-0 text-slate-400" />}
         <span className="min-w-0 flex-1 truncate">
           <span className="block truncate">{n.title}</span>
           {sub && <span className="block truncate text-[10px] text-slate-400">{sub}</span>}
@@ -1076,6 +1165,34 @@ export function LeftSidebar() {
         const uploadCount = resolveMenuUploadNoteIds(menu).length;
         return (
           <div className="fixed z-50 w-52 rounded-xl border bg-white py-1 text-sm shadow-xl" style={{ left: menu.x, top: menu.y }} onClick={(e) => e.stopPropagation()}>
+            {menu.kind === 'folder' && (
+              <>
+                <button
+                  type="button"
+                  data-testid="ctx-new-note-btn"
+                  className="menu-item text-slate-700"
+                  onClick={() => {
+                    const folderId = menu.id;
+                    setMenu(null);
+                    void newNote(folderId);
+                  }}
+                >
+                  <FilePlus size={13} /> 새 노트 만들기
+                </button>
+                <button
+                  type="button"
+                  data-testid="ctx-new-folder-btn"
+                  className="menu-item text-slate-700"
+                  onClick={() => {
+                    const parentId = menu.id;
+                    setMenu(null);
+                    void newFolder(parentId);
+                  }}
+                >
+                  <FolderPlus size={13} /> 새 폴더 만들기
+                </button>
+              </>
+            )}
             <button
               type="button"
               data-testid="ctx-upload-drive-btn"

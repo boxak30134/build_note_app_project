@@ -52,6 +52,20 @@ export interface NoteRecord {
   deletedAt?: number | null;
 }
 
+export interface NoteMetaRecord {
+  id: string;
+  folderId: string | null;
+  title: string;
+  hasFileHandle: boolean;
+  encoding: TextEncodingKind;
+  eol: EolKind;
+  driveFileId?: string | null;
+  syncDirty?: boolean;
+  createdAt: number;
+  updatedAt: number;
+  deletedAt?: number | null;
+}
+
 export interface SecretRecord {
   id: string; // provider id or 'master-key'
   value: unknown;
@@ -66,6 +80,7 @@ export interface NotePageStrokesRecord {
 
 export class EduInkDB extends Dexie {
   notes!: EntityTable<NoteRecord, 'id'>;
+  noteMeta!: EntityTable<NoteMetaRecord, 'id'>;
   folders!: EntityTable<FolderRecord, 'id'>;
   secrets!: EntityTable<SecretRecord, 'id'>;
   customFonts!: EntityTable<CustomFontRecord, 'id'>;
@@ -107,6 +122,122 @@ export class EduInkDB extends Dexie {
       glossaryStats: 'id, word, contextTag, selectedMeaning, lastUpdated',
       pageStrokes: '&[noteId+pageNumber], noteId',
     });
+    this.version(6)
+      .stores({
+        notes: 'id, folderId, title, updatedAt, deletedAt, driveFileId, syncDirty',
+        noteMeta: 'id, folderId, title, updatedAt, deletedAt',
+        folders: 'id, parentId, name, deletedAt',
+        secrets: 'id',
+        customFonts: 'id, name, createdAt',
+        glossaryStats: 'id, word, contextTag, selectedMeaning, lastUpdated',
+        pageStrokes: '&[noteId+pageNumber], noteId',
+      })
+      .upgrade(async (tx) => {
+        const metas: NoteMetaRecord[] = [];
+        await tx
+          .table('notes')
+          .toCollection()
+          .each((n) => {
+            if (n && typeof n === 'object' && 'id' in n) {
+              metas.push(toNoteMeta(n as NoteRecord));
+            }
+          });
+        if (metas.length > 0) {
+          await tx.table('noteMeta').bulkPut(metas);
+        }
+      });
+  }
+}
+
+export function toNoteMeta(note: NoteRecord): NoteMetaRecord {
+  return {
+    id: note.id,
+    folderId: note.folderId ?? null,
+    title: note.title,
+    hasFileHandle: Boolean(note.fileHandle),
+    encoding: note.encoding,
+    eol: note.eol,
+    driveFileId: note.driveFileId ?? null,
+    syncDirty: Boolean(note.syncDirty),
+    createdAt: note.createdAt,
+    updatedAt: note.updatedAt,
+    deletedAt: note.deletedAt ?? null,
+  };
+}
+
+type NoteDbLike = Pick<EduInkDB, 'notes'> & Partial<Pick<EduInkDB, 'noteMeta'>>;
+
+export async function addNoteWithMeta(note: NoteRecord, targetDb: NoteDbLike = db): Promise<void> {
+  await targetDb.notes.add(note);
+  if (targetDb.noteMeta && typeof targetDb.noteMeta.put === 'function') {
+    await targetDb.noteMeta.put(toNoteMeta(note)).catch(() => {});
+  }
+}
+
+export async function putNoteWithMeta(note: NoteRecord, targetDb: NoteDbLike = db): Promise<void> {
+  await targetDb.notes.put(note);
+  if (targetDb.noteMeta && typeof targetDb.noteMeta.put === 'function') {
+    await targetDb.noteMeta.put(toNoteMeta(note)).catch(() => {});
+  }
+}
+
+export async function updateNoteWithMeta(
+  id: string,
+  patch: Partial<NoteRecord>,
+  targetDb: NoteDbLike = db,
+): Promise<void> {
+  await targetDb.notes.update(id, patch);
+  if (!targetDb.noteMeta || typeof targetDb.noteMeta.update !== 'function') return;
+  const metaPatch: Partial<NoteMetaRecord> = {};
+  if ('folderId' in patch) metaPatch.folderId = patch.folderId ?? null;
+  if ('title' in patch && patch.title !== undefined) metaPatch.title = patch.title;
+  if ('fileHandle' in patch) metaPatch.hasFileHandle = Boolean(patch.fileHandle);
+  if ('encoding' in patch && patch.encoding !== undefined) metaPatch.encoding = patch.encoding;
+  if ('eol' in patch && patch.eol !== undefined) metaPatch.eol = patch.eol;
+  if ('driveFileId' in patch) metaPatch.driveFileId = patch.driveFileId ?? null;
+  if ('syncDirty' in patch) metaPatch.syncDirty = Boolean(patch.syncDirty);
+  if ('updatedAt' in patch && patch.updatedAt !== undefined) metaPatch.updatedAt = patch.updatedAt;
+  if ('deletedAt' in patch) metaPatch.deletedAt = patch.deletedAt ?? null;
+  if (Object.keys(metaPatch).length === 0) return;
+  try {
+    const updatedCount = await targetDb.noteMeta.update(id, metaPatch);
+    if (updatedCount === 0 && typeof targetDb.notes.get === 'function') {
+      const full = await targetDb.notes.get(id);
+      if (full) await targetDb.noteMeta.put(toNoteMeta(full));
+    }
+  } catch {
+    // 모킹 DB 환경에서는 무시
+  }
+}
+
+export async function deleteNoteWithMeta(id: string, targetDb: NoteDbLike = db): Promise<void> {
+  await targetDb.notes.delete(id);
+  if (targetDb.noteMeta && typeof targetDb.noteMeta.delete === 'function') {
+    await targetDb.noteMeta.delete(id).catch(() => {});
+  }
+}
+
+export async function bulkDeleteNotesWithMeta(ids: string[], targetDb: NoteDbLike = db): Promise<void> {
+  await targetDb.notes.bulkDelete(ids);
+  if (targetDb.noteMeta && ids.length > 0 && typeof targetDb.noteMeta.bulkDelete === 'function') {
+    await targetDb.noteMeta.bulkDelete(ids).catch(() => {});
+  }
+}
+
+export async function ensureNoteMetaPopulated(): Promise<void> {
+  if (!db.noteMeta || typeof db.noteMeta.count !== 'function') return;
+  try {
+    const [metaCount, noteCount] = await Promise.all([db.noteMeta.count(), db.notes.count()]);
+    if (metaCount >= noteCount || noteCount === 0) return;
+    const metas: NoteMetaRecord[] = [];
+    await db.notes.toCollection().each((n) => {
+      metas.push(toNoteMeta(n));
+    });
+    if (metas.length > 0) {
+      await db.noteMeta.bulkPut(metas);
+    }
+  } catch {
+    // IndexedDB 미지원/테스트 모킹 폴백
   }
 }
 
@@ -209,4 +340,7 @@ export async function seedIfEmpty() {
   n1.updatedAt += 2;
   n2.updatedAt += 1;
   await db.notes.bulkAdd([readmeNote, n1, n2, n3]);
+  if (db.noteMeta && typeof db.noteMeta.bulkPut === 'function') {
+    await db.noteMeta.bulkPut([readmeNote, n1, n2, n3].map(toNoteMeta));
+  }
 }
