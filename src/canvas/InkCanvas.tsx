@@ -24,6 +24,8 @@ import { cachedBounds, drawIncrementalStrokeSegment, drawStroke, eraseStrokeMask
 import {
   appendStrokePoint,
   coalescedEventsOf,
+  computeAdaptiveMinDist,
+  computeInkRenderDpr,
   getStandardContext,
   predictedEventsOf,
 } from './lowLatency';
@@ -199,8 +201,8 @@ export function InkCanvas({ session, viewportRef, active }: Props) {
       viewport.clientHeight > 0 ? viewport.clientHeight : viewport.getBoundingClientRect().height;
 
     const rawDpr = window.devicePixelRatio || 1;
-    // 1x~1.5x 화면에서도 대각선 계단 현상을 막기 위해 최소 2.0x 슈퍼샘플링(최대 3.0x) 유지
-    const dpr = Math.min(Math.max(rawDpr, 2.0), 3.0);
+    // 좁은 PDF(595px) 및 확대(zoom)에서도 일반 노트(840px) 동등 이상 해상도 유지 (GPU 8000px 한도 준수)
+    const dpr = computeInkRenderDpr(rawDpr, pageW, z, 8000, CHUNK_HEIGHT);
     return { pageW, pageH, dpr, z, viewport, viewportHeight, page };
   }, [session, viewportRef]);
 
@@ -276,12 +278,14 @@ export function InkCanvas({ session, viewportRef, active }: Props) {
       if (!canvas || !dims) return null;
       const { pageW, pageH, dpr, z, viewport } = dims;
 
+      const maxWetLogicalH = Math.max(CHUNK_HEIGHT, Math.floor(8000 / dpr));
+      const winH = Math.min(CHUNK_HEIGHT * 2, maxWetLogicalH);
       let wetTop = 0;
       let wetHeight = pageH;
-      if (pageH > CHUNK_HEIGHT * 2) {
+      if (pageH > winH) {
         const vTopPage = viewport.scrollTop / (z > 0 ? z : 1);
-        wetTop = Math.max(0, Math.floor(vTopPage / CHUNK_HEIGHT) * CHUNK_HEIGHT);
-        wetHeight = Math.min(pageH - wetTop, CHUNK_HEIGHT * 2);
+        wetTop = Math.max(0, Math.min(pageH - winH, Math.floor(vTopPage / CHUNK_HEIGHT) * CHUNK_HEIGHT));
+        wetHeight = Math.min(pageH - wetTop, winH);
       }
 
       const w = Math.max(1, Math.round(pageW * dpr));
@@ -656,6 +660,7 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
     let orientationTimer: ReturnType<typeof setTimeout> | null = null;
     let lastResizeKey = '';
     const onResizeObserve = () => {
+      if (live.current !== null) return;
       const page = session.pageEl;
       const pr = page ? page.getBoundingClientRect() : viewport.getBoundingClientRect();
       const dpr = window.devicePixelRatio || 1;
@@ -665,6 +670,10 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
       if (key === lastResizeKey) return;
       lastResizeKey = key;
       updateChunkCount();
+      requestDraw();
+    };
+    const onWindowResize = () => {
+      if (live.current !== null) return;
       requestDraw();
     };
     const onOrientationChange = () => {
@@ -691,17 +700,17 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
     updateChunkCount();
     // 뷰포트 스크롤 시 가시 영역 ±1 청크 윈도우가 바뀔 때만 가상화 범위를 RAF로 갱신
     viewport.addEventListener('scroll', onScrollVirtualize, { passive: true });
-    window.addEventListener('resize', requestDraw);
+    window.addEventListener('resize', onWindowResize);
     window.addEventListener('orientationchange', onOrientationChange);
-    window.visualViewport?.addEventListener('resize', requestDraw);
+    window.visualViewport?.addEventListener('resize', onWindowResize);
     return () => {
       cancelAnimationFrame(scrollRaf);
       if (orientationTimer) clearTimeout(orientationTimer);
       ro?.disconnect();
       viewport.removeEventListener('scroll', onScrollVirtualize);
-      window.removeEventListener('resize', requestDraw);
+      window.removeEventListener('resize', onWindowResize);
       window.removeEventListener('orientationchange', onOrientationChange);
-      window.visualViewport?.removeEventListener('resize', requestDraw);
+      window.visualViewport?.removeEventListener('resize', onWindowResize);
     };
   }, [viewportRef, session, requestDraw, updateChunkCount]);
 
@@ -976,9 +985,13 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
       // 2.2 S-Pen 240Hz 원시 샘플 전수 복원
       const list = coalescedEventsOf(e);
       if (l.kind === 'draw') {
+        const minDist = computeAdaptiveMinDist(
+          session.pageEl?.offsetWidth || getPageDimensions()?.pageW || 840,
+          session.ui.zoom || 1,
+        );
         for (const ce of list) {
           const p = toPage(ce);
-          appendStrokePoint(l.stroke.points, [p.x, p.y, normalizePenPressure(ce.pressure, ce.pointerType)]);
+          appendStrokePoint(l.stroke.points, [p.x, p.y, normalizePenPressure(ce.pressure, ce.pointerType)], minDist);
         }
         // 예측 잉크: 다음 프레임 펜 위치를 미리 그려 체감 지연을 줄인다 (저장 X)
         predicted.current = predictedEventsOf(e).map((pe) => {
