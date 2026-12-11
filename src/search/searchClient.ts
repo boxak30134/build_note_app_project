@@ -72,6 +72,11 @@ export function indexNote(note: Pick<NoteRecord, 'id' | 'title' | 'content'> & P
   send({ type: 'upsertNote', noteId: note.id, docs: noteToDocs(note) });
 }
 
+/** 제목만 변경된 경우 본문 전체 토크나이징·블록 추출 없이 경량 인덱스만 갱신 */
+export function updateIndexedNoteTitle(noteId: string, title: string) {
+  offlineLinker.updateTitle(noteId, title);
+}
+
 export function unindexNote(noteId: string) {
   offlineLinker.removeDocument(noteId);
   send({ type: 'removeNote', noteId });

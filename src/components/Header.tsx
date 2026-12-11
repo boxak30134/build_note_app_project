@@ -9,8 +9,9 @@ import { useSettings } from '../store/settingsStore';
 import { useTabs } from '../store/tabsStore';
 import { useSessionUI } from '../store/sessionStore';
 import { useUi, toast } from '../store/uiStore';
-import { db } from '../storage/db';
+import { db, updateNoteWithMeta } from '../storage/db';
 import { getSession } from '../session/NoteSession';
+import { offlineLinker } from '../services/offlineDocumentLinker';
 import { validateFileName } from '../core/files/validation';
 import { MD_ACCEPT_ATTR, pickFiles } from '../storage/localFiles';
 
@@ -35,7 +36,14 @@ export async function captureFromCamera() {
 export function Header() {
   const { toggleLeft, toggleRight, leftOpen, rightOpen } = useSettings();
   const activeId = useTabs((s) => s.activeTabId);
-  const note = useLiveQuery(() => (activeId ? db.notes.get(activeId) : undefined), [activeId]);
+  const note = useLiveQuery(async () => {
+    if (!activeId) return undefined;
+    if (db.noteMeta && typeof db.noteMeta.get === 'function') {
+      const meta = await db.noteMeta.get(activeId);
+      if (meta) return meta;
+    }
+    return db.notes.get(activeId);
+  }, [activeId]);
   const ui = useSessionUI(activeId);
   const [title, setTitle] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -68,12 +76,13 @@ export function Header() {
     const id = activeId;
     // 디바운스 300ms → 탭 타이틀·스토리지 문서 제목 동기화
     timer.current = setTimeout(() => {
-      void db.notes.update(id, { title: v });
+      void updateNoteWithMeta(id, { title: v }, db);
       const s = getSession(id);
       if (s) {
         s.record.title = v;
         s.isManualTitle = v !== '제목 없는 노트' && v.trim() !== '';
       }
+      offlineLinker.updateTitle(id, v);
     }, 300);
   };
 
@@ -150,7 +159,7 @@ export function Header() {
           title={error ?? ''}
         />
         {error && <span className="absolute -bottom-5 left-0 right-0 truncate text-center text-[10px] text-red-500">{error}</span>}
-        {note?.fileHandle && (
+        {note && ('hasFileHandle' in note ? note.hasFileHandle : Boolean(note.fileHandle)) && (
           <span className="flex shrink-0 items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500" title="로컬 파일과 연결됨 (원본 인코딩/줄바꿈 보존)">
             <HardDrive size={10} /> {note.encoding.toUpperCase()} · {note.eol.toUpperCase()}
           </span>

@@ -32,19 +32,49 @@ function writeAll(key: string, v: Record<string, unknown>) {
   }
 }
 
+let draftCacheRaw: string | null | undefined = undefined;
+let draftCacheMap: Record<string, NoteDraft> | null = null;
+
+function readDraftCache(): Record<string, NoteDraft> {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (draftCacheMap && raw === draftCacheRaw) {
+      return draftCacheMap;
+    }
+    draftCacheRaw = raw;
+    draftCacheMap = raw ? (JSON.parse(raw) as Record<string, NoteDraft>) : {};
+    return draftCacheMap;
+  } catch {
+    draftCacheMap = {};
+    return draftCacheMap;
+  }
+}
+
+function writeDraftCache(v: Record<string, NoteDraft>) {
+  draftCacheMap = v;
+  try {
+    const serialized = JSON.stringify(v);
+    draftCacheRaw = serialized;
+    localStorage.setItem(KEY, serialized);
+  } catch {
+    // 용량 초과 시 조용히 무시 (Dexie 저장본은 안전)
+  }
+}
+
 export const drafts = {
   get(tabId: string): NoteDraft | undefined {
-    return readAll<NoteDraft>(KEY)[tabId];
+    return readDraftCache()[tabId];
   },
   set(tabId: string, d: NoteDraft) {
-    const all = readAll<NoteDraft>(KEY);
-    all[tabId] = d;
-    writeAll(KEY, all);
+    const all = { ...readDraftCache(), [tabId]: d };
+    writeDraftCache(all);
   },
   clear(tabId: string) {
-    const all = readAll<NoteDraft>(KEY);
-    delete all[tabId];
-    writeAll(KEY, all);
+    const all = readDraftCache();
+    if (!(tabId in all)) return;
+    const next = { ...all };
+    delete next[tabId];
+    writeDraftCache(next);
   },
 };
 

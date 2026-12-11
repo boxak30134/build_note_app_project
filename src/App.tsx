@@ -13,7 +13,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { useSettings } from './store/settingsStore';
 import { useTabs } from './store/tabsStore';
 import { useSessions } from './store/sessionStore';
-import { db, emptyNote, seedIfEmpty } from './storage/db';
+import { addNoteWithMeta, db, emptyNote, ensureNoteMetaPopulated, seedIfEmpty } from './storage/db';
 import { registerCustomFontInDOM } from './core/font/fontManager';
 import { indexAllNotes, indexNote } from './search/searchClient';
 import { allSessions, getSession } from './session/NoteSession';
@@ -112,6 +112,7 @@ export default function App() {
         if (recent) useTabs.getState().openTab(recent.id);
       }
       setReady(true);
+      void ensureNoteMetaPopulated();
       void indexAllNotes();
     })();
   }, []);
@@ -172,14 +173,14 @@ export default function App() {
 
   const newNote = async () => {
     const n = emptyNote();
-    await db.notes.add(n);
+    await addNoteWithMeta(n, db);
     indexNote(n);
     useTabs.getState().openTab(n.id);
   };
 
   const newNoteInSecondary = async () => {
     const n = emptyNote();
-    await db.notes.add(n);
+    await addNoteWithMeta(n, db);
     indexNote(n);
     openInSecondary(n.id);
   };
