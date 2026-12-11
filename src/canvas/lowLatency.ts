@@ -109,35 +109,6 @@ export function predictedEventsOf(e: PointerEvent, max = 3): PointerEvent[] {
   }
 }
 
-/** 좁은 PDF(595px 등) 및 확대(zoom) 상태에서도 일반 노트(840px) 동등 이상 픽셀 밀도를 유지하는 DPR 계산 (GPU 8000px 한도 준수) */
-export function computeInkRenderDpr(
-  rawDpr: number,
-  pageW: number,
-  zoom = 1,
-  maxTextureDim = 8000,
-  chunkHeight = 1600,
-): number {
-  const safeRawDpr = Number.isFinite(rawDpr) && rawDpr > 0 ? rawDpr : 1;
-  const safePageW = Math.max(320, Number.isFinite(pageW) && pageW > 0 ? pageW : 840);
-  const safeZoom = Math.max(1, Number.isFinite(zoom) && zoom > 0 ? zoom : 1);
-  const narrowScale = safePageW < 720 ? Math.min(1.5, 840 / safePageW) : 1;
-  const zoomBoost = Math.min(safeZoom, 1.8);
-  const baseDpr = Math.max(safeRawDpr, 2.0);
-  const desired = baseDpr * narrowScale * zoomBoost;
-  const maxByWidth = maxTextureDim / safePageW;
-  const maxByChunk = maxTextureDim / Math.max(1, chunkHeight);
-  const ceiling = Math.min(4.0, maxByWidth, maxByChunk);
-  return Math.max(2.0, Math.min(desired, ceiling));
-}
-
-/** 좁은 PDF 및 확대(zoom) 환경에서 미세 곡선 240Hz 샘플이 탈락하지 않도록 최소 거리 임계값을 보정 */
-export function computeAdaptiveMinDist(pageW: number, zoom = 1): number {
-  const safePageW = Math.max(320, Number.isFinite(pageW) && pageW > 0 ? pageW : 840);
-  const safeZoom = Math.max(1, Number.isFinite(zoom) && zoom > 0 ? zoom : 1);
-  const narrowScale = safePageW < 720 ? Math.min(1.5, 840 / safePageW) : 1;
-  return Math.max(0.12, 0.35 / (narrowScale * safeZoom));
-}
-
 /** 중복/미세 지터 샘플을 거르고 in-place 로 추가 (O(1), 배열 복사 없음). 추가되면 true */
 export function appendStrokePoint(points: StrokePoint[], p: StrokePoint, minDist = 0.35): boolean {
   const last = points[points.length - 1];

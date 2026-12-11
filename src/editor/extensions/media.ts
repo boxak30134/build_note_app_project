@@ -405,10 +405,6 @@ export const InkTemplate = Node.create<NoteImageOptions>({
         rerenderTimer = setTimeout(() => {
           rerenderTimer = null;
           if (destroyed || !isVisible || currentPdfSrc !== reqPdfSrc || currentPdfPage !== reqPdfPage) return;
-          if (attachedViewport?.classList.contains('is-inking')) {
-            scheduleZoomRerender();
-            return;
-          }
 
           if (!hiResCanvas) {
             hiResCanvas = document.createElement('canvas');
