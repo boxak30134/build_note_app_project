@@ -251,7 +251,7 @@ describe('Pen Types & Palette (5종 펜 종류 및 빨주노초파남보 검정 
   describe('6. PC 마우스 고정 필압(0.5) 환경 펜 종류별 변별력 검증 (#27)', () => {
     const makeMouseStroke = (penType: Stroke['penType'], pts: StrokePoint[]): Stroke => ({
       id: `mouse-${penType}`,
-      tool: 'pen',
+      tool: 'pencil',
       penType,
       color: '#111827',
       size: 6,
@@ -313,7 +313,7 @@ describe('Pen Types & Palette (5종 펜 종류 및 빨주노초파남보 검정 
       expect(thickWidths[thickWidths.length - 1]).toBeGreaterThan(thinWidths[thinWidths.length - 1] * 2);
 
       const captured: { lineCap?: string; lineJoin?: string; globalAlpha?: number } = {};
-      const mockCtx = {
+      const mockCtxObj = {
         save() {},
         restore() {},
         beginPath() {},
@@ -323,9 +323,9 @@ describe('Pen Types & Palette (5종 펜 종류 및 빨주노초파남보 검정 
         arc() {},
         fill() {},
         stroke() {
-          captured.lineCap = this.lineCap;
-          captured.lineJoin = this.lineJoin;
-          captured.globalAlpha = this.globalAlpha;
+          captured.lineCap = mockCtxObj.lineCap;
+          captured.lineJoin = mockCtxObj.lineJoin;
+          captured.globalAlpha = mockCtxObj.globalAlpha;
         },
         lineCap: 'round',
         lineJoin: 'round',
@@ -334,7 +334,8 @@ describe('Pen Types & Palette (5종 펜 종류 및 빨주노초파남보 검정 
         strokeStyle: '',
         fillStyle: '',
         imageSmoothingEnabled: true,
-      } as unknown as CanvasRenderingContext2D;
+      };
+      const mockCtx = mockCtxObj as unknown as CanvasRenderingContext2D;
 
       drawStroke(mockCtx, makeMouseStroke('fountain-flat', acrossNib));
       expect(captured.lineCap).toBe('square');
