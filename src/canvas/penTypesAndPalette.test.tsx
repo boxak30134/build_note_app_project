@@ -8,7 +8,7 @@ import {
   PALETTE_COLOR_NAMES,
   activeColor,
 } from '../store/settingsStore';
-import { getPenStrokeOptions, pencilPath } from './render';
+import { getPenStrokeOptions, pencilPath, getIncrementalStrokeGeometry, drawStroke } from './render';
 import { hexToRgb, rgbToHex } from '../components/RgbColorPickerModal';
 import { isApproximatelyStraight, straightenStrokePoints, type StrokePoint } from '../core/geometry/geometry';
 import { Toolbar } from '../components/Toolbar';
@@ -245,6 +245,104 @@ describe('Pen Types & Palette (5종 펜 종류 및 빨주노초파남보 검정 
       expect(screen.getByText('R')).toBeTruthy();
       expect(screen.getByText('G')).toBeTruthy();
       expect(screen.getByText('B')).toBeTruthy();
+    });
+  });
+
+  describe('6. PC 마우스 고정 필압(0.5) 환경 펜 종류별 변별력 검증 (#27)', () => {
+    const makeMouseStroke = (penType: Stroke['penType'], pts: StrokePoint[]): Stroke => ({
+      id: `mouse-${penType}`,
+      tool: 'pen',
+      penType,
+      color: '#111827',
+      size: 6,
+      points: pts,
+    });
+
+    it('고정 필압(0.5)에서도 brush, ballpoint, pencil, fountain-sharp 선폭 분포가 뚜렷이 구분된다', () => {
+      // 시작(느림) -> 중간(빠름) -> 끝(느림) 마우스 궤적
+      const pts: StrokePoint[] = [
+        [0, 0, 0.5],
+        [3, 0, 0.5],
+        [6, 0, 0.5],
+        [28, 0, 0.5],
+        [52, 0, 0.5],
+        [55, 0, 0.5],
+      ];
+
+      const brushWidths = getIncrementalStrokeGeometry(makeMouseStroke('brush', pts)).widths;
+      const sharpWidths = getIncrementalStrokeGeometry(makeMouseStroke('fountain-sharp', pts)).widths;
+      const ballpointWidths = getIncrementalStrokeGeometry(makeMouseStroke('ballpoint', pts)).widths;
+      const pencilWidths = getIncrementalStrokeGeometry(makeMouseStroke('pencil', pts)).widths;
+
+      const maxOf = (arr: number[]) => Math.max(...arr);
+      const minOf = (arr: number[]) => Math.min(...arr);
+
+      // 붓은 느린 구간에서 볼펜/연필보다 확실히 두껍고, 속도 강약 폭이 가장 크다
+      expect(maxOf(brushWidths)).toBeGreaterThan(maxOf(ballpointWidths));
+      expect(maxOf(brushWidths) - minOf(brushWidths)).toBeGreaterThan(
+        maxOf(ballpointWidths) - minOf(ballpointWidths) + 1.5,
+      );
+
+      // 끝이 뾰족한 만년필은 볼펜보다 속도 대비 변화폭이 크고 시작이 날카롭다
+      expect(sharpWidths[0]).toBeLessThan(ballpointWidths[0]);
+      expect(maxOf(sharpWidths) - minOf(sharpWidths)).toBeGreaterThan(
+        maxOf(ballpointWidths) - minOf(ballpointWidths) + 0.8,
+      );
+
+      // 연필은 볼펜보다 전반적으로 가늘다
+      expect(maxOf(pencilWidths)).toBeLessThan(minOf(ballpointWidths));
+    });
+
+    it('fountain-flat은 45°/-45° 획 각도에 따라 캘리그래피 선폭 차이가 나며 square/bevel 캡을 사용한다', () => {
+      const alongNib: StrokePoint[] = [
+        [0, 0, 0.5],
+        [10, -10, 0.5],
+        [20, -20, 0.5],
+        [30, -30, 0.5],
+      ];
+      const acrossNib: StrokePoint[] = [
+        [0, 0, 0.5],
+        [10, 10, 0.5],
+        [20, 20, 0.5],
+        [30, 30, 0.5],
+      ];
+
+      const thinWidths = getIncrementalStrokeGeometry(makeMouseStroke('fountain-flat', alongNib)).widths;
+      const thickWidths = getIncrementalStrokeGeometry(makeMouseStroke('fountain-flat', acrossNib)).widths;
+
+      expect(thickWidths[thickWidths.length - 1]).toBeGreaterThan(thinWidths[thinWidths.length - 1] * 2);
+
+      const captured: { lineCap?: string; lineJoin?: string; globalAlpha?: number } = {};
+      const mockCtx = {
+        save() {},
+        restore() {},
+        beginPath() {},
+        moveTo() {},
+        lineTo() {},
+        quadraticCurveTo() {},
+        arc() {},
+        fill() {},
+        stroke() {
+          captured.lineCap = this.lineCap;
+          captured.lineJoin = this.lineJoin;
+          captured.globalAlpha = this.globalAlpha;
+        },
+        lineCap: 'round',
+        lineJoin: 'round',
+        globalAlpha: 1,
+        lineWidth: 1,
+        strokeStyle: '',
+        fillStyle: '',
+        imageSmoothingEnabled: true,
+      } as unknown as CanvasRenderingContext2D;
+
+      drawStroke(mockCtx, makeMouseStroke('fountain-flat', acrossNib));
+      expect(captured.lineCap).toBe('square');
+      expect(captured.lineJoin).toBe('bevel');
+
+      drawStroke(mockCtx, makeMouseStroke('pencil', acrossNib));
+      expect(captured.lineCap).toBe('round');
+      expect(captured.globalAlpha).toBeCloseTo(0.82, 2);
     });
   });
 });

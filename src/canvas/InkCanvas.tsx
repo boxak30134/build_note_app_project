@@ -593,15 +593,13 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
     wetRequestedAtRef.current = perfNow();
     wetFrame.current = requestAnimationFrame(() => {
       wetFrame.current = 0;
-      const scheduledAt = wetRequestedAtRef.current;
       wetRequestedAtRef.current = 0;
+      const drawStart = perfNow();
       drawWet();
+      const frameLatency = perfNow() - drawStart;
       const l = live.current;
-      if (scheduledAt > 0 && l?.kind === 'draw') {
-        const frameLatency = perfNow() - scheduledAt;
-        if (frameLatency > l.maxRenderFrameMs) {
-          l.maxRenderFrameMs = frameLatency;
-        }
+      if (l?.kind === 'draw' && frameLatency > l.maxRenderFrameMs) {
+        l.maxRenderFrameMs = frameLatency;
       }
     });
   }, [drawWet]);
@@ -1152,24 +1150,31 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
               chunkCanvas.height > 0 &&
               overlapBottom > overlapTop
             ) {
-              const overlapH = overlapBottom - overlapTop;
-              const sy = Math.round((overlapTop - wetTop) * dpr);
-              const sh = Math.min(wetCanvas.height - sy, Math.round(overlapH * dpr));
-              const dy = Math.round((overlapTop - topY) * dpr);
-              const dh = Math.min(chunkCanvas.height - dy, Math.round(overlapH * dpr));
-              const sw = Math.min(wetCanvas.width, chunkCanvas.width);
+              const bakePad = Math.ceil(finalStroke.size * 2 + 8);
+              const cropLeft = Math.max(0, Math.floor(sBounds.minX - bakePad));
+              const cropTop = Math.max(overlapTop, Math.floor(sBounds.minY - bakePad));
+              const cropBottom = Math.min(overlapBottom, Math.ceil(sBounds.maxY + bakePad));
+              const sx = Math.max(0, Math.round(cropLeft * dpr));
+              const sy = Math.max(0, Math.round((cropTop - wetTop) * dpr));
+              const dx = sx;
+              const dy = Math.max(0, Math.round((cropTop - topY) * dpr));
+              const maxRightPx = Math.min(
+                wetCanvas.width,
+                chunkCanvas.width,
+                Math.ceil((sBounds.maxX + bakePad) * dpr),
+              );
+              const sw = Math.max(0, maxRightPx - sx);
+              const cropH = Math.max(0, cropBottom - cropTop);
+              const sh = Math.max(0, Math.min(wetCanvas.height - sy, Math.round(cropH * dpr)));
+              const dh = Math.max(0, Math.min(chunkCanvas.height - dy, Math.round(cropH * dpr)));
 
-              chunkCtx.save();
-              chunkCtx.imageSmoothingEnabled = true;
-              if ('imageSmoothingQuality' in chunkCtx) chunkCtx.imageSmoothingQuality = 'high';
-              chunkCtx.setTransform(1, 0, 0, 1, 0, 0); // [핵심 1] 1:1 디바이스 픽셀 전사 (DPR 중복 스케일링 완전 차단)
-              if (c === 0 && sy === 0 && dy === 0 && chunkCanvas.width === wetCanvas.width) {
-                // 단일 청크 1:1 원점 전사
-                chunkCtx.drawImage(wetCanvas, 0, 0);
-              } else if (sw > 0 && sh > 0 && dh > 0) {
-                chunkCtx.drawImage(wetCanvas, 0, sy, sw, sh, 0, dy, sw, dh);
+              if (sw > 0 && sh > 0 && dh > 0) {
+                chunkCtx.save();
+                chunkCtx.imageSmoothingEnabled = false;
+                chunkCtx.setTransform(1, 0, 0, 1, 0, 0); // [핵심 1] 1:1 디바이스 픽셀 부분 전사 (DPR 중복 스케일링 및 풀캔버스 복사 차단)
+                chunkCtx.drawImage(wetCanvas, sx, sy, sw, sh, dx, dy, sw, dh);
+                chunkCtx.restore();
               }
-              chunkCtx.restore();
             }
 
             // [핵심 2] desynchronized 하드웨어 오버레이 캔버스에서 drawImage가 빈 백버퍼를 복사하는 브라우저/WebView 환경을 방어하기 위해

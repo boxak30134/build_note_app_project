@@ -327,6 +327,14 @@ export function PageThumbnailList({ session }: { session: NoteSession | null }) 
   const lastProgrammaticScrollAtRef = useRef<number>(0);
   const lastProgrammaticTargetRef = useRef<number>(-1);
   const lastScrollProbeAtRef = useRef<number>(0);
+  const scrollRafRef = useRef<number>(0);
+  const pendingScrollTopRef = useRef<number>(0);
+
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current) cancelAnimationFrame(scrollRafRef.current);
+    };
+  }, []);
 
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(0);
@@ -518,7 +526,13 @@ export function PageThumbnailList({ session }: { session: NoteSession | null }) 
         measureNextPaint('ui', 'page_list_scroll_stall', PAGE_LIST_STALL_MS, { totalPages }, nowPerf);
       }
     }
-    setScrollTop(curTop);
+    pendingScrollTopRef.current = curTop;
+    if (!scrollRafRef.current) {
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = 0;
+        setScrollTop(pendingScrollTopRef.current);
+      });
+    }
   }, [totalPages]);
 
   if (!session) {
