@@ -196,10 +196,11 @@ function computeInitialWidth(stroke: Pick<Stroke, 'size' | 'penType'>, firstPt: 
   const penType = stroke.penType || 'pencil';
   const baseSize = Math.max(0.8, stroke.size);
   const p0 = naturalPenEasing(firstPt[2]);
-  let startScale = 0.4 + 0.6 * p0;
-  if (penType === 'fountain-sharp') startScale = 0.32 + 0.55 * p0;
-  else if (penType === 'brush') startScale = 0.28 + 0.68 * p0;
-  else if (penType === 'ballpoint') startScale = 0.8 + 0.16 * p0;
+  let startScale = 0.32 + 0.5 * p0;
+  if (penType === 'fountain-sharp') startScale = 0.22 + 0.45 * p0;
+  else if (penType === 'fountain-flat') startScale = 0.65 + 0.35 * p0;
+  else if (penType === 'brush') startScale = 0.36 + 0.96 * p0;
+  else if (penType === 'ballpoint') startScale = 0.85 + 0.1 * p0;
   return Math.max(0.7, baseSize * startScale);
 }
 
@@ -222,30 +223,30 @@ function computeWidthAtStep(
   let rawScale: number;
   switch (penType) {
     case 'fountain-sharp': {
-      const velScale = 1 - 0.36 * speedNorm;
-      rawScale = (0.26 + 0.88 * avgP) * velScale * entryTaper;
+      const velScale = 1 - 0.52 * speedNorm;
+      rawScale = (0.24 + 0.92 * avgP) * velScale * entryTaper;
       break;
     }
     case 'fountain-flat': {
       const strokeAngle = Math.atan2(dy, dx);
-      const nibFactor = dist > 0.2 ? 0.44 + 0.56 * Math.abs(Math.sin(strokeAngle + Math.PI / 4)) : 0.72;
-      rawScale = (0.72 + 0.34 * avgP) * nibFactor;
+      const nibFactor = dist > 0.2 ? 0.28 + 0.92 * Math.abs(Math.sin(strokeAngle + Math.PI / 4)) : 0.78;
+      rawScale = (0.78 + 0.32 * avgP) * nibFactor;
       break;
     }
     case 'brush': {
-      const velScale = 1 - 0.42 * speedNorm;
-      rawScale = (0.2 + 1.18 * Math.pow(avgP, 1.15)) * velScale * entryTaper;
+      const velScale = 1 - 0.58 * speedNorm;
+      rawScale = (0.35 + 1.45 * Math.pow(avgP, 1.1)) * velScale * entryTaper;
       break;
     }
     case 'ballpoint': {
-      rawScale = 0.8 + 0.18 * avgP;
+      rawScale = 0.84 + 0.12 * avgP;
       break;
     }
     case 'pencil':
     default: {
-      const velScale = 1 - 0.16 * speedNorm;
+      const velScale = 1 - 0.22 * speedNorm;
       const pencilEntry = i === 1 ? 0.85 : 1;
-      rawScale = (0.32 + 0.72 * avgP) * velScale * pencilEntry;
+      rawScale = (0.28 + 0.62 * avgP) * velScale * pencilEntry;
       break;
     }
   }
@@ -413,10 +414,19 @@ export function drawIncrementalStrokeSegment(
     }
     ctx.stroke();
   } else {
+    const activePenType = stroke.penType || 'pencil';
     ctx.strokeStyle = stroke.color;
     ctx.fillStyle = stroke.color;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
+    if (activePenType === 'fountain-flat') {
+      ctx.lineCap = 'square';
+      ctx.lineJoin = 'bevel';
+    } else {
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+    }
+    if (activePenType === 'pencil') {
+      ctx.globalAlpha *= 0.82;
+    }
 
     if (fromIndex === 0 && n >= 1) {
       const p0 = pts[0];

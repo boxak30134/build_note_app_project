@@ -318,7 +318,9 @@ export class ThumbnailPipeline {
         }
       }
 
+      const encodeStart = perfNow();
       const entry = await canvasToWebpThumbnailUrl(canvas);
+      totalYieldMs += perfNow() - encodeStart;
       if (!entry) return;
 
       let noteMap = this.caches.get(target.noteId);
