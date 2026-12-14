@@ -20,7 +20,10 @@ function useLayoutTick(session: NoteSession): number {
       raf = requestAnimationFrame(() => setTick((t) => t + 1));
     };
     session.editor.on('transaction', bump);
-    const unsub = session.strokes.subscribe(bump);
+    const unsub = session.strokes.subscribe(() => {
+      if (session.ui.lassoIds.length === 0) return;
+      bump();
+    });
     const scroller = session.scrollEl;
     scroller?.addEventListener('scroll', bump, { passive: true });
     window.addEventListener('resize', bump);
