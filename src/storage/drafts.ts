@@ -50,10 +50,29 @@ function readDraftCache(): Record<string, NoteDraft> {
   }
 }
 
+const MAX_DRAFT_STROKE_POINTS = 25_000;
+const MAX_DRAFT_SERIALIZED_CHARS = 3_000_000;
+
+function countStrokePoints(strokes: NoteDraft['strokes']): number {
+  let total = 0;
+  for (let i = 0; i < strokes.length; i++) {
+    total += strokes[i].points.length;
+    if (total > MAX_DRAFT_STROKE_POINTS) return total;
+  }
+  return total;
+}
+
 function writeDraftCache(v: Record<string, NoteDraft>) {
   draftCacheMap = v;
   try {
-    const serialized = JSON.stringify(v);
+    // 대용량 스트로크는 localStorage 동기 JSON.stringify 폭주를 막기 위해 직렬화 시점에만 경량화(메모리·Dexie 저장본은 보존)
+    const persistPayload: Record<string, NoteDraft> = {};
+    for (const [k, d] of Object.entries(v)) {
+      persistPayload[k] =
+        countStrokePoints(d.strokes) > MAX_DRAFT_STROKE_POINTS ? { ...d, strokes: [] } : d;
+    }
+    const serialized = JSON.stringify(persistPayload);
+    if (serialized.length > MAX_DRAFT_SERIALIZED_CHARS) return;
     draftCacheRaw = serialized;
     localStorage.setItem(KEY, serialized);
   } catch {

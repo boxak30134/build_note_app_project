@@ -202,6 +202,7 @@ export class NoteSession {
   private cleanPages = '[]';
   private dirtyTimer: ReturnType<typeof setTimeout> | null = null;
   private draftTimer: ReturnType<typeof setTimeout> | null = null;
+  private draftIdleId: number | null = null;
   private relatedTimer: ReturnType<typeof setTimeout> | null = null;
   private titleSyncTimer: ReturnType<typeof setTimeout> | null = null;
   private savePostProcessTimer: ReturnType<typeof setTimeout> | null = null;
@@ -391,10 +392,17 @@ export class NoteSession {
 
   scheduleDirtyCheck() {
     if (this.dirtyTimer) clearTimeout(this.dirtyTimer);
-    this.dirtyTimer = setTimeout(() => this.checkDirty(), 120);
+    this.dirtyTimer = setTimeout(() => this.checkDirty(), 350);
   }
 
   checkDirty() {
+    if (
+      this.ui.dirty &&
+      (!this.cleanDoc || !this.editor.state.doc.eq(this.cleanDoc) || this.hasStrokesChanged())
+    ) {
+      this.scheduleDraft();
+      return;
+    }
     const dirty =
       !this.cleanDoc ||
       !this.editor.state.doc.eq(this.cleanDoc) ||
@@ -409,7 +417,12 @@ export class NoteSession {
 
   private scheduleDraft() {
     if (this.draftTimer) clearTimeout(this.draftTimer);
-    this.draftTimer = setTimeout(() => {
+    if (this.draftIdleId !== null && typeof cancelIdleCallback === 'function') {
+      cancelIdleCallback(this.draftIdleId);
+      this.draftIdleId = null;
+    }
+    const flushDraft = () => {
+      this.draftIdleId = null;
       drafts.set(this.id, {
         doc: this.editor.getJSON(),
         strokes: this.strokes.getAll(),
@@ -418,7 +431,14 @@ export class NoteSession {
         pages: this.ui.pages,
         at: Date.now(),
       });
-    }, 600);
+    };
+    this.draftTimer = setTimeout(() => {
+      if (typeof requestIdleCallback === 'function') {
+        this.draftIdleId = requestIdleCallback(flushDraft, { timeout: 2000 });
+      } else {
+        flushDraft();
+      }
+    }, 2500);
   }
 
   private restoreDraftIfNewer() {
@@ -2250,6 +2270,10 @@ export class NoteSession {
     this.unsubs.forEach((u) => u());
     if (this.dirtyTimer) clearTimeout(this.dirtyTimer);
     if (this.draftTimer) clearTimeout(this.draftTimer);
+    if (this.draftIdleId !== null && typeof cancelIdleCallback === 'function') {
+      cancelIdleCallback(this.draftIdleId);
+      this.draftIdleId = null;
+    }
     if (this.relatedTimer) clearTimeout(this.relatedTimer);
     if (this.titleSyncTimer) clearTimeout(this.titleSyncTimer);
     if (this.savePostProcessTimer) clearTimeout(this.savePostProcessTimer);
