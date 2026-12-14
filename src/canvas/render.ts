@@ -157,15 +157,15 @@ type RenderPoint = [number, number, number];
 function getStreamlineAlpha(penType: Stroke['penType']): number {
   switch (penType) {
     case 'brush':
-      return 0.45;
+      return 0.76;
     case 'fountain-sharp':
     case 'fountain-flat':
-      return 0.52;
+      return 0.8;
     case 'ballpoint':
-      return 0.62;
+      return 0.86;
     case 'pencil':
     default:
-      return 0.58;
+      return 0.82;
   }
 }
 
@@ -235,7 +235,7 @@ function computeWidthAtStep(
     }
     case 'brush': {
       const velScale = 1 - 0.58 * speedNorm;
-      rawScale = (0.35 + 1.45 * Math.pow(avgP, 1.1)) * velScale * entryTaper;
+      rawScale = (0.42 + 1.5 * Math.pow(avgP, 1.1)) * velScale * entryTaper;
       break;
     }
     case 'ballpoint': {
@@ -343,29 +343,6 @@ export function getIncrementalStrokeGeometry(stroke: Stroke): { smoothed: Render
   return { smoothed: entry.smoothed, widths: entry.widths };
 }
 
-function evalQuadraticAt(
-  ax: number,
-  ay: number,
-  cx: number,
-  cy: number,
-  bx: number,
-  by: number,
-  t: number,
-): [number, number] {
-  const mt = 1 - t;
-  return [
-    mt * mt * ax + 2 * mt * t * cx + t * t * bx,
-    mt * mt * ay + 2 * mt * t * cy + t * t * by,
-  ];
-}
-
-/**
- * 실시간 활성 획(Active Canvas) 전용 증분(Incremental) 세그먼트 드로잉:
- * - pointermove 도중 clearRect()를 호출하지 않고 새로 유입된 샘플 구간(fromIndex ~ n-1)만
- *   인과적 스무딩 + Midpoint Quadratic Bezier + 5종 펜 필압·속도·닙 각도 보간으로 그려
- *   대각선 계단 현상과 깜빡임을 동시에 차단한다.
- * @returns 렌더링 완료된 최신 점 개수 (다음 호출의 fromIndex)
- */
 export function drawIncrementalStrokeSegment(
   ctx: CanvasRenderingContext2D,
   stroke: Stroke,
@@ -378,10 +355,6 @@ export function drawIncrementalStrokeSegment(
   const { smoothed: pts, widths } = getIncrementalStrokeGeometry(stroke);
 
   ctx.save();
-  ctx.imageSmoothingEnabled = true;
-  if ('imageSmoothingQuality' in ctx) {
-    ctx.imageSmoothingQuality = 'high';
-  }
 
   if (stroke.tool === 'highlighter') {
     // Active Canvas 자체가 opacity: 0.35 + multiply 블렌딩으로 표시되므로 내부 세그먼트는 불투명하게 이어 그린다
@@ -447,51 +420,16 @@ export function drawIncrementalStrokeSegment(
       const m2y = (p1[1] + p2[1]) * 0.5;
       const w0 = widths[i - 1];
       const w1 = widths[i];
-      const wDelta = Math.abs(w1 - w0);
-
+      ctx.lineWidth = (w0 + w1) * 0.5;
+      ctx.beginPath();
       if (i === 1) {
-        const segLen = Math.hypot(m2x - p1[0], m2y - p1[1]);
-        const steps = wDelta > 0.14 || segLen > 6 ? Math.min(3, Math.max(2, Math.ceil(segLen / 4))) : 1;
-        for (let s = 0; s < steps; s++) {
-          const t0 = s / steps;
-          const t1 = (s + 1) / steps;
-          ctx.lineWidth = w0 + (w1 - w0) * ((t0 + t1) * 0.5);
-          ctx.beginPath();
-          ctx.moveTo(p1[0] + (m2x - p1[0]) * t0, p1[1] + (m2y - p1[1]) * t0);
-          ctx.lineTo(p1[0] + (m2x - p1[0]) * t1, p1[1] + (m2y - p1[1]) * t1);
-          ctx.stroke();
-        }
+        ctx.moveTo(p1[0], p1[1]);
+        ctx.lineTo(m2x, m2y);
       } else {
-        const segLen = Math.hypot(m2x - m1x, m2y - m1y);
-        const steps =
-          wDelta > 0.12 || segLen > 5
-            ? Math.min(4, Math.max(2, Math.ceil(Math.max(segLen / 3.5, wDelta / 0.15))))
-            : 1;
-        if (steps === 1) {
-          ctx.lineWidth = (w0 + w1) * 0.5;
-          ctx.beginPath();
-          ctx.moveTo(m1x, m1y);
-          ctx.quadraticCurveTo(p1[0], p1[1], m2x, m2y);
-          ctx.stroke();
-        } else {
-          for (let s = 0; s < steps; s++) {
-            const t0 = s / steps;
-            const t1 = (s + 1) / steps;
-            const tm = (t0 + t1) * 0.5;
-            const [sx, sy] = evalQuadraticAt(m1x, m1y, p1[0], p1[1], m2x, m2y, t0);
-            const [ex, ey] = evalQuadraticAt(m1x, m1y, p1[0], p1[1], m2x, m2y, t1);
-            // 서브구간 중점(tm)을 통과하도록 2차 베지어 제어점 역산: ctrl = 2*B(tm) - 0.5*(B(t0)+B(t1))
-            const [mx, my] = evalQuadraticAt(m1x, m1y, p1[0], p1[1], m2x, m2y, tm);
-            const cx = 2 * mx - 0.5 * (sx + ex);
-            const cy = 2 * my - 0.5 * (sy + ey);
-            ctx.lineWidth = w0 + (w1 - w0) * tm;
-            ctx.beginPath();
-            ctx.moveTo(sx, sy);
-            ctx.quadraticCurveTo(cx, cy, ex, ey);
-            ctx.stroke();
-          }
-        }
+        ctx.moveTo(m1x, m1y);
+        ctx.quadraticCurveTo(p1[0], p1[1], m2x, m2y);
       }
+      ctx.stroke();
     }
   }
   ctx.restore();
