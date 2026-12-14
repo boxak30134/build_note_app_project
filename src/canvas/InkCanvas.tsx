@@ -25,7 +25,6 @@ import {
   appendStrokePoint,
   coalescedEventsOf,
   getStandardContext,
-  predictedEventsOf,
 } from './lowLatency';
 import {
   globalPalmRejectionState,
@@ -466,10 +465,15 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
     const l = live.current;
     if (l?.kind !== 'draw') return;
     const prevIdx = l.lastRenderedIndex;
+    const drawStart = perfNow();
     const wr = prepareWet(false);
     if (!wr) return;
     const nextIdx = drawIncrementalStrokeSegment(wr.ctx, l.stroke, prevIdx);
     l.lastRenderedIndex = nextIdx;
+    const frameLatency = perfNow() - drawStart;
+    if (frameLatency > l.maxRenderFrameMs) {
+      l.maxRenderFrameMs = frameLatency;
+    }
   }, [prepareWet]);
 
   const drawWet = useCallback(() => {
@@ -978,13 +982,8 @@ function drawSelectionBoundingBox(ctx: CanvasRenderingContext2D, bounds: AABB) {
           const p = toPage(ce);
           appendStrokePoint(l.stroke.points, [p.x, p.y, normalizePenPressure(ce.pressure, ce.pointerType)]);
         }
-        // 예측 잉크: 다음 프레임 펜 위치를 미리 그려 체감 지연을 줄인다 (저장 X)
-        predicted.current = predictedEventsOf(e).map((pe) => {
-          const p = toPage(pe);
-          return [p.x, p.y, normalizePenPressure(pe.pressure, pe.pointerType)] as StrokePoint;
-        });
-        // 좌표는 useRef(l.stroke.points)에 무상태 수집하고 실제 드로잉은 requestAnimationFrame으로 배칭
-        requestWet();
+        // rAF 대기(1프레임 지연) 없이 desynchronized Active Canvas 에 즉시 동기 증분 렌더링
+        drawWetIncremental();
         return;
       } else if (l.kind === 'lasso') {
         for (const ce of list) l.poly.push(toPage(ce));
