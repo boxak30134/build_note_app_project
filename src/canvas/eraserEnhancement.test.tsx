@@ -475,4 +475,34 @@ describe('하드웨어 지우개 자동 감지 및 즉각 획 삭제 (eraser_enh
     expect(res.removedIds).toEqual(['below-page-stroke']);
     expect(store.getAll()).toHaveLength(0);
   });
+
+  it('하단 확장 청크(y=2600 > maxY 842)에서 대상 획만 지워도 getStrokesInYRange가 멀리 떨어진 타 획을 누락하지 않는다', () => {
+    const history = new CompositeHistoryManager();
+    const store = new StrokeStore(history, [], [{ pageNumber: 1, minY: 0, maxY: 842 }]);
+
+    store.addStroke({
+      id: 'stroke-target',
+      tool: 'pencil',
+      color: '#111827',
+      size: 3,
+      points: [
+        [100, 2600, 0.5],
+        [140, 2600, 0.5],
+      ],
+    });
+    store.addStroke({
+      id: 'stroke-far',
+      tool: 'pencil',
+      color: '#111827',
+      size: 3,
+      points: [
+        [500, 2600, 0.5],
+        [540, 2600, 0.5],
+      ],
+    });
+
+    const res = store.erasePoints([{ x: 120, y: 2600 }], 12);
+    expect(res.removedIds).toEqual(['stroke-target']);
+    expect(store.getStrokesInYRange(2200, 4800).map((s) => s.id)).toEqual(['stroke-far']);
+  });
 });

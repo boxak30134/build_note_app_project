@@ -122,14 +122,18 @@ export function computeSlidingWindowChunkRange(
 }
 
 function getStrokesInYRange(session: NoteSession, minY: number, maxY: number): Stroke[] {
+  if (typeof session.strokes.getStrokesInYRange === 'function') {
+    return session.strokes.getStrokesInYRange(minY, maxY);
+  }
   const pageRanges = session.strokes.getPageRanges?.() ?? [];
   if (pageRanges.length > 0 && typeof session.strokes.getStrokesByPages === 'function') {
     const pages: number[] = [];
     for (let i = 0; i < pageRanges.length; i++) {
       const r = pageRanges[i];
-      if (r.maxY >= minY && r.minY <= maxY) {
-        pages.push(r.pageNumber);
-      }
+      const isFirst = i === 0;
+      const isLast = i === pageRanges.length - 1;
+      if ((!isLast && r.maxY < minY) || (!isFirst && r.minY > maxY)) continue;
+      pages.push(r.pageNumber);
     }
     return session.strokes.getStrokesByPages(pages);
   }
