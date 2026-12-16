@@ -454,4 +454,25 @@ describe('하드웨어 지우개 자동 감지 및 즉각 획 삭제 (eraser_enh
 
     document.body.removeChild(viewport);
   });
+
+  it('.md 등 본문이 길어져 pageRanges 마지막 페이지 maxY(842)를 초과한 하단 영역의 손글씨도 지우개로 정상 삭제된다', () => {
+    const history = new CompositeHistoryManager();
+    const store = new StrokeStore(history, [], [{ pageNumber: 1, minY: 0, maxY: 842 }]);
+
+    store.addStroke({
+      id: 'below-page-stroke',
+      tool: 'pencil',
+      color: '#111827',
+      size: 3,
+      points: [
+        [100, 1800, 0.5],
+        [150, 1800, 0.5],
+      ],
+    });
+    expect(store.getAll()).toHaveLength(1);
+
+    const res = store.erasePoints([{ x: 125, y: 1800 }], 12);
+    expect(res.removedIds).toEqual(['below-page-stroke']);
+    expect(store.getAll()).toHaveLength(0);
+  });
 });

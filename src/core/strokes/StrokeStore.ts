@@ -476,7 +476,9 @@ export class StrokeStore {
       const matching: Stroke[] = [];
       for (let i = 0; i < this.pageRanges.length; i++) {
         const r = this.pageRanges[i];
-        if (r.maxY < minY || r.minY > maxY) continue;
+        const isFirst = i === 0;
+        const isLast = i === this.pageRanges.length - 1;
+        if ((!isLast && r.maxY < minY) || (!isFirst && r.minY > maxY)) continue;
         const bucket = this.strokesByPageMap.get(r.pageNumber);
         if (bucket && bucket.length > 0) {
           for (let j = 0; j < bucket.length; j++) matching.push(bucket[j]);
