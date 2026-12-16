@@ -51,6 +51,22 @@ export function cachedStrokeBounds(s: Stroke): AABB {
   return b;
 }
 
+export function getPageNumbersInYRange(
+  pageRanges: ReadonlyArray<PageYRange>,
+  minY: number,
+  maxY: number,
+): number[] {
+  const pages: number[] = [];
+  for (let i = 0; i < pageRanges.length; i++) {
+    const r = pageRanges[i];
+    const isFirst = i === 0;
+    const isLast = i === pageRanges.length - 1;
+    if ((!isLast && r.maxY < minY) || (!isFirst && r.minY > maxY)) continue;
+    pages.push(r.pageNumber);
+  }
+  return pages;
+}
+
 /**
  * 스트로크의 중심 Y 좌표와 페이지 Y 범위를 기준으로 1-based 페이지 번호를 결정한다.
  */
@@ -164,6 +180,14 @@ export class StrokeStore {
       }
     }
     return out;
+  }
+
+  /** Y 범위와 겹치는 페이지 버킷(첫/마지막 페이지 상·하단 열린 경계 포함)의 스트로크를 반환한다. */
+  getStrokesInYRange(minY: number, maxY: number): Stroke[] {
+    if (this.pageRanges.length > 0 && this.strokesByPageMap.size > 0) {
+      return this.getStrokesByPages(getPageNumbersInYRange(this.pageRanges, minY, maxY));
+    }
+    return this.strokes;
   }
 
   getDirtyPages(): number[] {
@@ -469,23 +493,7 @@ export class StrokeStore {
     const hitStrokes: Stroke[] = [];
     const hitBounds: AABB[] = [];
 
-    let candidates: Stroke[] = this.strokes;
-    if (this.pageRanges.length > 0 && this.strokesByPageMap.size > 0) {
-      const minY = ptsBounds.minY - radius - 24;
-      const maxY = ptsBounds.maxY + radius + 24;
-      const matching: Stroke[] = [];
-      for (let i = 0; i < this.pageRanges.length; i++) {
-        const r = this.pageRanges[i];
-        const isFirst = i === 0;
-        const isLast = i === this.pageRanges.length - 1;
-        if ((!isLast && r.maxY < minY) || (!isFirst && r.minY > maxY)) continue;
-        const bucket = this.strokesByPageMap.get(r.pageNumber);
-        if (bucket && bucket.length > 0) {
-          for (let j = 0; j < bucket.length; j++) matching.push(bucket[j]);
-        }
-      }
-      candidates = matching;
-    }
+    const candidates = this.getStrokesInYRange(ptsBounds.minY - radius - 24, ptsBounds.maxY + radius + 24);
 
     for (const s of candidates) {
       const b = cachedStrokeBounds(s);
