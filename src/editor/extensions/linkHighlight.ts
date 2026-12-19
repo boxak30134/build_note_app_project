@@ -110,11 +110,11 @@ export function findSentenceRangeInDoc(
     .trim();
   const lowerQuery = cleanQuery.toLowerCase();
 
-  let blockFallback: { from: number; to: number } | null = null;
-  let bestFuzzy: { from: number; to: number; score: number } | null = null;
+  let blockFallback = null as { from: number; to: number } | null;
+  let bestFuzzy = null as { from: number; to: number; score: number } | null;
   const queryTokens = cleanQuery ? extractQueryTokens(cleanQuery) : [];
 
-  let exactMatch: { from: number; to: number } | null = null;
+  let exactMatch = null as { from: number; to: number } | null;
 
   doc.descendants((node, pos) => {
     if (exactMatch) return false;
