@@ -62,6 +62,7 @@ export const WikiLink = Node.create({
     return {
       targetDocId: { default: null, parseHTML: (el) => el.getAttribute('data-target-doc') },
       targetBlockId: { default: null, parseHTML: (el) => el.getAttribute('data-target-block') },
+      targetQuery: { default: null, parseHTML: (el) => el.getAttribute('data-target-query') || null },
       label: { default: '', parseHTML: (el) => el.textContent ?? '' },
     };
   },
@@ -77,6 +78,7 @@ export const WikiLink = Node.create({
         'data-wiki-link': '',
         'data-target-doc': node.attrs.targetDocId,
         'data-target-block': node.attrs.targetBlockId ?? '',
+        'data-target-query': node.attrs.targetQuery ?? '',
         class: 'wiki-link',
         title: '더블클릭하여 열기',
       }),

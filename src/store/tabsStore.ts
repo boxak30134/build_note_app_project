@@ -13,6 +13,11 @@ export interface NoteViewPosition {
 
 const MAX_SAVED_VIEW_POSITIONS = 100;
 
+export interface PendingLinkHighlight {
+  blockId?: string | null;
+  query?: string | null;
+}
+
 interface TabsState {
   /** 열린 문서 탭 목록 (재시작 시 복원) */
   openDocTabs: string[];
@@ -29,18 +34,21 @@ interface TabsState {
   noteViewPositions: Record<string, NoteViewPosition>;
   /** 탭 열기 후 스크롤할 블록 (휘발성) */
   pendingScroll: Record<string, string | undefined>;
-  openTab: (id: string, blockId?: string) => void;
+  /** 링크 이동 시 뷰 전용 문장 하이라이트 대상 (휘발성) */
+  pendingLinkHighlight: Record<string, PendingLinkHighlight | undefined>;
+  openTab: (id: string, blockId?: string, highlightQuery?: string | null) => void;
   closeTab: (id: string) => void;
   activate: (id: string) => void;
   moveTab: (fromIndex: number, toIndex: number) => void;
   reorderTabById: (draggedId: string, targetId: string) => void;
   saveNoteViewPosition: (id: string, pos: Partial<Omit<NoteViewPosition, 'updatedAt'>>) => void;
   toggleSplit: (targetId?: string) => void;
-  openInSecondary: (id: string, blockId?: string) => void;
+  openInSecondary: (id: string, blockId?: string, highlightQuery?: string | null) => void;
   closeSplit: () => void;
   setFocusedPane: (pane: SplitPaneId) => void;
   setSplitRatio: (ratio: number) => void;
   consumeScroll: (id: string) => string | undefined;
+  consumeLinkHighlight: (id: string) => PendingLinkHighlight | undefined;
 }
 
 export const useTabs = create<TabsState>()(
@@ -54,14 +62,19 @@ export const useTabs = create<TabsState>()(
       splitRatio: 0.5,
       noteViewPositions: {},
       pendingScroll: {},
-      openTab: (id, blockId) =>
+      pendingLinkHighlight: {},
+      openTab: (id, blockId, highlightQuery) =>
         set((s) => {
           const openDocTabs = s.openDocTabs.includes(id) ? s.openDocTabs : [...s.openDocTabs, id];
           const pendingScroll = blockId ? { ...s.pendingScroll, [id]: blockId } : s.pendingScroll;
+          const pendingLinkHighlight =
+            blockId || highlightQuery
+              ? { ...s.pendingLinkHighlight, [id]: { blockId: blockId ?? null, query: highlightQuery ?? null } }
+              : { ...s.pendingLinkHighlight, [id]: undefined };
           if (s.splitOpen && s.focusedPane === 'secondary') {
-            return { openDocTabs, secondaryTabId: id, pendingScroll };
+            return { openDocTabs, secondaryTabId: id, pendingScroll, pendingLinkHighlight };
           }
-          return { openDocTabs, activeTabId: id, pendingScroll };
+          return { openDocTabs, activeTabId: id, pendingScroll, pendingLinkHighlight };
         }),
       closeTab: (id) =>
         set((s) => {
@@ -136,13 +149,17 @@ export const useTabs = create<TabsState>()(
             focusedPane: candidate ? 'secondary' : 'primary',
           };
         }),
-      openInSecondary: (id, blockId) =>
+      openInSecondary: (id, blockId, highlightQuery) =>
         set((s) => ({
           openDocTabs: s.openDocTabs.includes(id) ? s.openDocTabs : [...s.openDocTabs, id],
           splitOpen: true,
           secondaryTabId: id,
           focusedPane: 'secondary',
           pendingScroll: blockId ? { ...s.pendingScroll, [id]: blockId } : s.pendingScroll,
+          pendingLinkHighlight:
+            blockId || highlightQuery
+              ? { ...s.pendingLinkHighlight, [id]: { blockId: blockId ?? null, query: highlightQuery ?? null } }
+              : { ...s.pendingLinkHighlight, [id]: undefined },
         })),
       closeSplit: () => set({ splitOpen: false, focusedPane: 'primary' }),
       setFocusedPane: (pane) => set({ focusedPane: pane }),
@@ -151,6 +168,11 @@ export const useTabs = create<TabsState>()(
         const b = get().pendingScroll[id];
         if (b) set((s) => ({ pendingScroll: { ...s.pendingScroll, [id]: undefined } }));
         return b;
+      },
+      consumeLinkHighlight: (id) => {
+        const hl = get().pendingLinkHighlight?.[id];
+        if (hl) set((s) => ({ pendingLinkHighlight: { ...s.pendingLinkHighlight, [id]: undefined } }));
+        return hl;
       },
       saveNoteViewPosition: (id, pos) =>
         set((s) => {
