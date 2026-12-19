@@ -11,6 +11,7 @@ import { TextObjectLayer } from './TextObjectLayer';
 import { SelectionMenu } from './SelectionMenu';
 import { MarkdownAccessoryBar } from './MarkdownAccessoryBar';
 import { WikiPreview, openWikiTarget } from './WikiPreview';
+import { clearLinkHighlight, setLinkHighlight } from '../editor/extensions/linkHighlight';
 import {
   clampNoteZoom,
   computeFocalZoomScrollOffsets,
@@ -116,6 +117,7 @@ function LoadedWorkspace({
   const maxY = useSyncExternalStore(session.strokes.subscribe, session.strokes.getQuantizedMaxY);
   const [hoverLink, setHoverLink] = useState<HTMLElement | null>(null);
   const pendingScroll = useTabs((s) => s.pendingScroll[session.id]);
+  const pendingLinkHighlight = useTabs((s) => s.pendingLinkHighlight?.[session.id]);
   const restoredSessionRef = useRef<string | null>(null);
   const isRestoringRef = useRef(false);
 
@@ -232,7 +234,7 @@ function LoadedWorkspace({
     if (!active || !viewport) return;
     if (restoredSessionRef.current === session.id) return;
 
-    if (useTabs.getState().pendingScroll[session.id]) {
+    if (useTabs.getState().pendingScroll[session.id] || useTabs.getState().pendingLinkHighlight?.[session.id]) {
       restoredSessionRef.current = session.id;
       isRestoringRef.current = false;
       return;
@@ -294,21 +296,41 @@ function LoadedWorkspace({
     };
   }, [active, session, measuredTotal, minHeight, pages.length, ui.zoom, measuredLayout]);
 
-  // 위키링크 더블클릭 이동 → 타깃 단락 스크롤
+  // 위키링크 더블클릭 이동 → 타깃 문장/단락 즉시 스크롤 및 뷰 전용 하이라이트
   useEffect(() => {
-    if (!active || !pendingScroll) return;
+    if (!active) {
+      clearLinkHighlight(session.editor);
+      return;
+    }
+    if (!pendingScroll && !pendingLinkHighlight) return;
     const t = setTimeout(() => {
-      const blockId = useTabs.getState().consumeScroll(session.id);
-      if (!blockId) return;
-      const el = pageRef.current?.querySelector(`[data-block-id="${CSS.escape(blockId)}"]`) as HTMLElement | null;
-      if (el) {
-        el.scrollIntoView({ block: 'center', behavior: 'smooth' });
-        el.classList.add('flash-block');
-        setTimeout(() => el.classList.remove('flash-block'), 1600);
+      const state = useTabs.getState();
+      const blockId = state.consumeScroll(session.id);
+      const hl = state.consumeLinkHighlight?.(session.id);
+      const targetQuery = hl?.query ?? null;
+      const targetBlockId = hl?.blockId ?? blockId ?? null;
+
+      if (targetQuery || targetBlockId) {
+        setLinkHighlight(session.editor, { query: targetQuery, blockId: targetBlockId });
       }
+
+      requestAnimationFrame(() => {
+        const hlEl = pageRef.current?.querySelector('.wiki-link-target-highlight') as HTMLElement | null;
+        if (hlEl) {
+          hlEl.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          return;
+        }
+        if (!targetBlockId) return;
+        const el = pageRef.current?.querySelector(`[data-block-id="${CSS.escape(targetBlockId)}"]`) as HTMLElement | null;
+        if (el) {
+          el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          el.classList.add('flash-block');
+          setTimeout(() => el.classList.remove('flash-block'), 1600);
+        }
+      });
     }, 60);
     return () => clearTimeout(t);
-  }, [active, pendingScroll, session]);
+  }, [active, pendingScroll, pendingLinkHighlight, session]);
 
   // 위키링크 호버 미리보기 / 더블클릭 이동 (이벤트 위임)
   useEffect(() => {
@@ -333,7 +355,12 @@ function LoadedWorkspace({
       if (!link) return;
       e.preventDefault();
       setHoverLink(null);
-      void openWikiTarget(link.dataset.targetDoc ?? '', link.dataset.targetBlock || null);
+      void openWikiTarget(
+        link.dataset.targetDoc ?? '',
+        link.dataset.targetBlock || null,
+        link.dataset.targetQuery || null,
+        link.textContent || null,
+      );
     };
     const onClickTemplate = (e: MouseEvent) => {
       const tpl = (e.target as HTMLElement).closest('[data-ink-template]') as HTMLElement | null;

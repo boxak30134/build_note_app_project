@@ -14,6 +14,8 @@ export type LinkRecommendation = {
   score: number;
   matchedKeywords: string[];
   snippet: string;
+  /** 대상 문서에서 쿼리와 가장 유사한 원문 문장 (링크 이동 시 하이라이트 대상) */
+  matchedSentence?: string;
 };
 
 type IndexedDoc = {
@@ -309,12 +311,16 @@ export class OfflineDocumentLinker {
       }
 
       if (bm25Score > 0.1) {
+        const matchedSentence = this.extractBestSentence(doc.rawContent, uniqueQueryTokens, cleanSelection);
         results.push({
           docId: doc.id,
           title: doc.title,
           score: Number(bm25Score.toFixed(3)),
           matchedKeywords: matched.slice(0, 5),
-          snippet: this.extractSnippet(doc.rawContent, matched[0] || cleanSelection),
+          snippet: matchedSentence
+            ? matchedSentence.slice(0, 80) + (matchedSentence.length > 80 ? '...' : '')
+            : this.extractSnippet(doc.rawContent, matched[0] || cleanSelection),
+          matchedSentence,
         });
       }
     }
@@ -408,6 +414,68 @@ export class OfflineDocumentLinker {
     const start = Math.max(0, idx - 25);
     const end = Math.min(plain.length, idx + 55);
     return (start > 0 ? '...' : '') + plain.slice(start, end) + (end < plain.length ? '...' : '');
+  }
+
+  /**
+   * 9. 대상 문서에서 쿼리 토큰과 가장 유사도가 높은 단일 문장을 추출
+   */
+  private extractBestSentence(
+    content: string,
+    queryTokens: Set<string>,
+    cleanQuery: string,
+  ): string | undefined {
+    if (!content.trim() || queryTokens.size === 0) return undefined;
+
+    const lines = content.split(/\r?\n+/);
+    const candidates: string[] = [];
+    for (const rawLine of lines) {
+      const line = rawLine
+        .replace(/^\s*(?:#{1,6}\s+|[-*+]\s+|\d+\.\s+|>\s+)/, '')
+        .replace(/\[\[([^\]|#]+)(?:#[^\]|]+)?\|([^\]]+)\]\]/g, '$2')
+        .replace(/\[\[([^\]|#]+)(?:#[^\]]+)?\]\]/g, '$1')
+        .replace(/[*_`~]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (line.length < 2) continue;
+      const parts = line.split(/(?<=[.!?。])\s+/);
+      for (const p of parts) {
+        const trimmed = p.trim();
+        if (trimmed.length >= 2) candidates.push(trimmed);
+      }
+    }
+
+    let bestSentence: string | undefined;
+    let bestScore = 0;
+
+    for (const sentence of candidates) {
+      const tokens = new Set(this.tokenize(sentence));
+      let score = 0;
+      for (const q of queryTokens) {
+        if (tokens.has(q)) {
+          score += q.length >= 3 ? 2 : 1;
+        }
+      }
+      if (cleanQuery.length >= 2 && sentence.toLowerCase().includes(cleanQuery)) {
+        score += 4;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestSentence = sentence;
+      }
+    }
+
+    return bestScore > 0 ? bestSentence?.slice(0, 240) : undefined;
+  }
+
+  /**
+   * 특정 문서 ID와 쿼리 문자열로 최적 매칭 문장을 조회한다 (레거시 링크 폴백용).
+   */
+  public findBestMatchingSentence(docId: string, queryText: string): string | undefined {
+    this.rebuildIndexIfNeeded();
+    const doc = this.docs.get(docId);
+    if (!doc) return undefined;
+    const tokens = new Set(this.tokenize(queryText));
+    return this.extractBestSentence(doc.rawContent, tokens, queryText.trim().toLowerCase());
   }
 }
 

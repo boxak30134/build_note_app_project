@@ -1796,6 +1796,7 @@ export class NoteSession {
     const to = range?.to ?? this.editor.state.selection.to;
     const label = (range?.text ?? this.editor.state.doc.textBetween(from, to, ' ')).trim() || rec.title;
     const cleanTitle = rec.title.replace(/\.md$/i, '').trim() || rec.docId;
+    const targetQuery = (rec.matchedSentence || rec.snippet || '').trim() || null;
     this.editor
       .chain()
       .focus()
@@ -1803,7 +1804,7 @@ export class NoteSession {
         { from, to },
         {
           type: 'wikiLink',
-          attrs: { targetDocId: cleanTitle, targetBlockId: null, label },
+          attrs: { targetDocId: cleanTitle, targetBlockId: null, targetQuery, label },
         },
       )
       .run();

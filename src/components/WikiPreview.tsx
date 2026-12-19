@@ -6,6 +6,7 @@ import { extractBlocks, snippet } from '../core/doc/blocks';
 import { useTabs } from '../store/tabsStore';
 import { toast } from '../store/uiStore';
 import { getSession } from '../session/NoteSession';
+import { offlineLinker } from '../services/offlineDocumentLinker';
 
 /** 링크 대상 해석: docId 우선, 없으면 제목 일치(외부 [[제목]] 링크 호환) */
 async function resolveTarget(docRef: string) {
@@ -17,13 +18,22 @@ async function resolveTarget(docRef: string) {
     .first();
 }
 
-export async function openWikiTarget(docRef: string, blockId: string | null) {
+export async function openWikiTarget(
+  docRef: string,
+  blockId: string | null,
+  targetQuery?: string | null,
+  fallbackLabel?: string | null,
+) {
   const note = await resolveTarget(docRef);
   if (!note) {
     toast.error('링크된 노트를 찾을 수 없습니다 (삭제되었거나 이름이 바뀌었을 수 있음).');
     return;
   }
-  useTabs.getState().openTab(note.id, blockId ?? undefined);
+  let resolvedQuery = targetQuery?.trim() || null;
+  if (!resolvedQuery && !blockId && fallbackLabel?.trim()) {
+    resolvedQuery = offlineLinker.findBestMatchingSentence(note.id, fallbackLabel.trim()) ?? null;
+  }
+  useTabs.getState().openTab(note.id, blockId ?? undefined, resolvedQuery);
 }
 
 async function loadSnippet(docRef: string, blockId: string | null): Promise<{ title: string; text: string } | null> {

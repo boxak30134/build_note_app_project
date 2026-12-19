@@ -15,6 +15,7 @@ import { NoteImage, PdfEmbed, InkTemplate } from './media';
 import { RubyText } from './rubyText';
 import { TabletMarkdownImeFix } from './tabletMarkdownImeFix';
 import { HistoryBridge } from './historyBridge';
+import { LinkHighlight } from './linkHighlight';
 import type { CompositeHistoryManager } from '../../core/history/CompositeHistoryManager';
 
 export interface BuildOptions {
@@ -47,6 +48,7 @@ export function schemaExtensions(noteId: string): AnyExtension[] {
     TextColorMark,
     BlockId,
     TabletMarkdownImeFix,
+    LinkHighlight,
   ];
 }
 

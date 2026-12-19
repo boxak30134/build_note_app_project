@@ -406,6 +406,12 @@ body,
 .flash-block {
   animation: flash 1.6s ease-out;
 }
+.wiki-link-target-highlight {
+  background-color: #fef08a;
+  border-radius: 3px;
+  box-shadow: 0 0 0 2px #fef08a;
+  transition: background-color 0.25s ease;
+}
 @keyframes flash {
   0% {
     background: #c7d2fe;
