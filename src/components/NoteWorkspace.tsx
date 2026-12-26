@@ -10,7 +10,6 @@ import { OverlayLayer } from './OverlayLayer';
 import { TextObjectLayer } from './TextObjectLayer';
 import { SelectionMenu } from './SelectionMenu';
 import { MarkdownAccessoryBar } from './MarkdownAccessoryBar';
-import { MathInputPanel } from './MathInputPanel';
 import { WikiPreview, openWikiTarget } from './WikiPreview';
 import { clearLinkHighlight, setLinkHighlight } from '../editor/extensions/linkHighlight';
 import {
@@ -978,7 +977,6 @@ function LoadedWorkspace({
       </div>
       {active && <SelectionMenu session={session} />}
       {active && <MarkdownAccessoryBar session={session} />}
-      {active && <MathInputPanel session={session} />}
       {active && hoverLink && <WikiPreview reference={hoverLink} onHoverChange={(h) => !h && setHoverLink(null)} />}
     </div>
   );

@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import katex from 'katex';
 import type { NoteSession } from '../session/NoteSession';
 import type { NoteTextObject } from '../core/text/textObjects';
 import type { NotePage } from '../core/page/pageTypes';
@@ -20,46 +19,6 @@ export interface ResolvedPageCoordinates {
   pageOffsetLeft: number;
   localX: number;
   localY: number;
-}
-
-/**
- * 텍스트 상자 내용 중 $...$ / $$...$$ 수식 구간을 KaTeX HTML로 안전하게 렌더링한다.
- */
-function renderTextWithKatex(text: string): React.ReactNode {
-  if (!text || !text.includes('$')) return text;
-
-  const parts: React.ReactNode[] = [];
-  const mathRe = /\$\$([\s\S]+?)\$\$|\$([^$\n]+?)\$/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  let keyIdx = 0;
-
-  while ((match = mathRe.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      parts.push(text.slice(lastIndex, match.index));
-    }
-    const isBlock = match[1] !== undefined;
-    const latex = (match[1] ?? match[2] ?? '').trim();
-    const html = katex.renderToString(latex || '\\square', {
-      displayMode: isBlock,
-      throwOnError: false,
-    });
-    parts.push(
-      <span
-        key={`katex-${keyIdx++}`}
-        data-katex-rendered={isBlock ? 'block' : 'inline'}
-        className={isBlock ? 'my-0.5 block' : 'inline-block align-middle'}
-        dangerouslySetInnerHTML={{ __html: html }}
-      />,
-    );
-    lastIndex = match.index + match[0].length;
-  }
-
-  if (lastIndex === 0) return text;
-  if (lastIndex < text.length) {
-    parts.push(text.slice(lastIndex));
-  }
-  return parts;
 }
 
 /**
@@ -650,7 +609,7 @@ export function TextObjectLayer({ session, activeTool }: Props) {
                   lineHeight: 1.4,
                 }}
               >
-                {renderTextWithKatex(obj.text)}
+                {obj.text}
               </div>
             )}
           </div>
