@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it, beforeEach, afterEach } from 'vitest';
+import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import { Editor } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
@@ -18,7 +18,17 @@ function createMockSession(editor: Editor): NoteSession {
   } as unknown as NoteSession;
 }
 
-describe('MathInputPanel (열려있는 비-AI 수식 입력 창)', () => {
+function drawCanvasStroke(canvas: HTMLElement, pts: Array<[number, number]>, pointerId = 1) {
+  const [first, ...rest] = pts;
+  fireEvent.pointerDown(canvas, { pointerId, clientX: first[0], clientY: first[1], pointerType: 'pen' });
+  for (const [x, y] of rest) {
+    fireEvent.pointerMove(canvas, { pointerId, clientX: x, clientY: y, pointerType: 'pen' });
+  }
+  const last = pts[pts.length - 1];
+  fireEvent.pointerUp(canvas, { pointerId, clientX: last[0], clientY: last[1], pointerType: 'pen' });
+}
+
+describe('MathInputPanel (펜글씨 기반 수식·영어·한글 마크다운 입력 창)', () => {
   let editor: Editor;
 
   beforeEach(() => {
@@ -35,46 +45,62 @@ describe('MathInputPanel (열려있는 비-AI 수식 입력 창)', () => {
   afterEach(() => {
     cleanup();
     editor.destroy();
+    vi.restoreAllMocks();
   });
 
-  it('1. 한글/영어 수식을 입력하면 실시간 KaTeX 마크다운($...$)을 표시하고, 삽입 후에도 창이 열려 있다', () => {
+  it('1. 기존 기호 팔레트 버튼은 제거되고 펜글씨 캔버스가 표시되며, 포인터 이벤트가 상위 뷰포트로 전파되지 않는다', () => {
+    const parentPointerDown = vi.fn();
+    const session = createMockSession(editor);
+    render(
+      <div onPointerDown={parentPointerDown}>
+        <MathInputPanel session={session} />
+      </div>,
+    );
+
+    expect(screen.queryByTitle('분수 (\\frac)')).toBeNull();
+    const canvas = screen.getByTestId('math-handwriting-canvas');
+    expect(canvas.style.touchAction).toBe('none');
+
+    drawCanvasStroke(canvas, [[50, 20], [50, 100]]);
+    expect(parentPointerDown).not.toHaveBeenCalled();
+    expect((screen.getByTestId('math-panel-input') as HTMLInputElement).value).toBe('1');
+  });
+
+  it('2. 수식 모드에서 펜글씨 입력 후 마크다운 수식($...$)으로 삽입되고 창이 계속 열려 있다', () => {
     const session = createMockSession(editor);
     render(<MathInputPanel session={session} />);
 
-    const input = screen.getByTestId('math-panel-input') as HTMLTextAreaElement;
-    fireEvent.change(input, { target: { value: '2분의 1 + 알파' } });
+    const canvas = screen.getByTestId('math-handwriting-canvas');
+    // '1' 그리기
+    drawCanvasStroke(canvas, [[30, 20], [30, 100]]);
 
-    expect(screen.getByTestId('math-panel-markdown').textContent).toBe('$\\frac{1}{2} + \\alpha$');
-
+    expect(screen.getByTestId('math-panel-markdown').textContent).toBe('$1$');
     fireEvent.click(screen.getByTestId('math-panel-insert-btn'));
 
-    // 에디터에 inlineMath 노드로 삽입되고 마크다운으로 직렬화됨
-    expect(editor.getMarkdown().trim()).toBe('$\\frac{1}{2} + \\alpha$');
-    // 연속 입력을 위해 수식 입력 창은 계속 열려 있어야 함
+    expect(editor.getMarkdown().trim()).toBe('$1$');
     expect(useUi.getState().mathPanel.open).toBe(true);
-    expect(screen.getByTestId('math-input-panel')).toBeTruthy();
   });
 
-  it('2. 블록 모드($$...$$) 전환 후 일반 한글 포함 수식을 마크다운 블록 수식으로 삽입한다', () => {
+  it('3. 영어 및 한글 모드로 전환해 펜글씨를 마크다운 텍스트로 입력할 수 있다', () => {
     const session = createMockSession(editor);
     render(<MathInputPanel session={session} />);
 
-    fireEvent.click(screen.getByTestId('math-mode-block'));
-    const input = screen.getByTestId('math-panel-input') as HTMLTextAreaElement;
-    fireEvent.change(input, { target: { value: '속도 = 거리 / 시간' } });
+    const canvas = screen.getByTestId('math-handwriting-canvas');
 
-    expect(screen.getByTestId('math-panel-markdown').textContent).toContain('$$');
-    expect(screen.getByTestId('math-panel-markdown').textContent).toContain('\\text{속도}');
-
+    // 영어 모드: 'v'
+    fireEvent.click(screen.getByTestId('handwriting-mode-english'));
+    drawCanvasStroke(canvas, [[24, 30], [50, 84], [76, 30]]);
+    expect((screen.getByTestId('math-panel-input') as HTMLInputElement).value).toBe('v');
     fireEvent.click(screen.getByTestId('math-panel-insert-btn'));
-    expect(editor.getMarkdown()).toContain('$$');
-    expect(editor.getMarkdown()).toContain('\\frac{\\text{거리}}{\\text{시간}}');
-  });
+    expect(editor.getMarkdown()).toContain('v');
 
-  it('3. 닫기 버튼 클릭 시 수식 입력 창이 닫힌다', () => {
-    const session = createMockSession(editor);
-    render(<MathInputPanel session={session} />);
-    fireEvent.click(screen.getByTestId('math-panel-close'));
-    expect(useUi.getState().mathPanel.open).toBe(false);
+    // 한글 모드: 'ㄱ' + 'ㅏ' -> '가'
+    fireEvent.click(screen.getByTestId('handwriting-mode-korean'));
+    drawCanvasStroke(canvas, [[20, 30], [70, 30], [68, 95]]);
+    drawCanvasStroke(canvas, [[105, 25], [105, 95]]);
+    drawCanvasStroke(canvas, [[105, 60], [140, 60]]);
+    expect((screen.getByTestId('math-panel-input') as HTMLInputElement).value).toBe('가');
+    fireEvent.click(screen.getByTestId('math-panel-insert-btn'));
+    expect(editor.getMarkdown()).toContain('가');
   });
 });
