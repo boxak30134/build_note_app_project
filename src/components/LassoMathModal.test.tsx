@@ -101,7 +101,7 @@ describe('LassoMathModal & OverlayLayer (올가미 선택 → 오프라인 LaTeX
     render(<OverlayLayer session={mockSession} />);
 
     const btn = screen.getByTestId('lasso-math-to-latex-btn');
-    expect(btn.textContent).toContain('수식 → LaTeX');
+    expect(btn.textContent).toContain('수식 → LaTeX (오프라인)');
 
     fireEvent.click(btn);
 

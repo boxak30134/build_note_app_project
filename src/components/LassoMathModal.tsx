@@ -8,13 +8,13 @@ import { lassoDelete } from '../features/lasso';
 import { toast } from '../store/uiStore';
 import { getPageOffset } from './TextObjectLayer';
 import {
+  defaultOfflineMathRecognizer,
   ensureLatexDelimiters,
   rasterizeStrokesToImage,
   type CommittedStroke,
   type MathRecognizerAdapter,
   type ModelLoadProgress,
 } from '../lib/math/offlineMathRecognizer';
-import { getActiveMathRecognizer } from '../lib/math/myscriptRecognizer';
 
 interface Props {
   session: NoteSession;
@@ -80,15 +80,14 @@ export function LassoMathModal({
   selBox,
   strokeIds,
   onClose,
-  adapter,
+  adapter = defaultOfflineMathRecognizer,
 }: Props) {
-  const activeAdapter = useMemo(() => adapter ?? getActiveMathRecognizer(), [adapter]);
   const [previewImgUrl, setPreviewImgUrl] = useState<string>('');
   const [latexInput, setLatexInput] = useState<string>('');
   const [confidence, setConfidence] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(true);
   const [loadProgress, setLoadProgress] = useState<ModelLoadProgress>(
-    activeAdapter.getProgress?.() ?? { status: 'idle', progress: 0, message: '준비 중...' },
+    adapter.getProgress?.() ?? { status: 'idle', progress: 0, message: '준비 중...' },
   );
   const [replaceInk, setReplaceInk] = useState<boolean>(true);
   const katexPreviewRef = useRef<HTMLDivElement>(null);
@@ -99,13 +98,13 @@ export function LassoMathModal({
   );
 
   useEffect(() => {
-    const unsub = activeAdapter.subscribeProgress?.((state) => {
+    const unsub = adapter.subscribeProgress?.((state) => {
       setLoadProgress(state);
     });
     return () => {
       unsub?.();
     };
-  }, [activeAdapter]);
+  }, [adapter]);
 
   useEffect(() => {
     let alive = true;
@@ -127,7 +126,7 @@ export function LassoMathModal({
       }
 
       try {
-        const res = await activeAdapter.recognizeFromStrokes(selectedStrokes);
+        const res = await adapter.recognizeFromStrokes(selectedStrokes);
         if (!alive) return;
         setLatexInput(res.latex || '$ \\square $');
         setConfidence(res.confidence);
@@ -144,7 +143,7 @@ export function LassoMathModal({
     return () => {
       alive = false;
     };
-  }, [activeAdapter, selectedStrokes]);
+  }, [adapter, selectedStrokes]);
 
   const parsed = useMemo(() => stripDelimiters(latexInput), [latexInput]);
 
@@ -214,7 +213,7 @@ export function LassoMathModal({
           <div className="mb-3 flex items-center justify-between border-b border-slate-100 pb-2">
             <div className="flex items-center gap-2 text-sm font-bold text-indigo-700">
               <Sigma size={16} />
-              <span>수식 → LaTeX 변환 ({activeAdapter.name === 'myscript-iink-cloud' ? 'MyScript iink' : '오프라인 · 무서버'})</span>
+              <span>수식 → LaTeX 변환 (오프라인 · 무서버)</span>
               {confidence > 0 && (
                 <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-medium text-indigo-600">
                   신뢰도 {Math.round(confidence * 100)}%

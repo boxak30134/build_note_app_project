@@ -275,7 +275,7 @@ function LassoActionBar({
           testId="lasso-math-to-latex-btn"
           onClick={onOpenMathConvert}
           icon={<Sigma size={14} />}
-          label="수식 → LaTeX"
+          label="수식 → LaTeX (오프라인)"
         />
       </div>
     </FloatingPortal>
