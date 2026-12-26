@@ -412,38 +412,6 @@ body,
   box-shadow: 0 0 0 2px #fef08a;
   transition: background-color 0.25s ease;
 }
-.math-slash-active-wrap {
-  background-color: rgba(99, 102, 241, 0.1);
-  border-radius: 4px;
-  padding: 0 2px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-}
-.math-tab-stop-active {
-  background-color: rgba(99, 102, 241, 0.22);
-  border-bottom: 2px solid #4f46e5;
-  border-radius: 2px;
-}
-.math-tab-stop-caret {
-  display: inline-block;
-  width: 6px;
-  height: 12px;
-  margin: 0 1px;
-  vertical-align: middle;
-  border: 1px dashed #6366f1;
-  border-radius: 2px;
-  background-color: rgba(99, 102, 241, 0.15);
-}
-.math-slash-live-katex {
-  display: inline-flex;
-  align-items: center;
-  margin-left: 6px;
-  padding: 1px 6px;
-  border-radius: 6px;
-  border: 1px solid #c7d2fe;
-  background-color: #eef2ff;
-  font-size: 0.9em;
-  vertical-align: middle;
-}
 @keyframes flash {
   0% {
     background: #c7d2fe;
