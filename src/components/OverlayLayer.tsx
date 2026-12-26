@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from 'react';
 import { useFloating, autoUpdate, offset, flip, shift, useDismiss, useInteractions, FloatingPortal } from '@floating-ui/react';
 import { motion } from 'framer-motion';
-import { Move, Copy, Scissors, Trash2, MessageSquare, Loader2, Sparkles, X, Quote, Link2, Sigma } from 'lucide-react';
+import { Move, Copy, Scissors, Trash2, MessageSquare, Loader2, Sparkles, X, Quote, Link2 } from 'lucide-react';
 import type { NoteSession } from '../session/NoteSession';
 import type { AABB } from '../core/geometry/geometry';
 import { useSessionUI, type PendingCitation, type CitationResult } from '../store/sessionStore';
@@ -9,7 +9,6 @@ import { Bubble } from '../features/annotations/Bubble';
 import type { Annotation } from '../features/annotations/types';
 import { lassoCopy, lassoCut, lassoDelete } from '../features/lasso';
 import { snippet } from '../core/doc/blocks';
-import { LassoMathModal } from './LassoMathModal';
 
 /** 레이아웃 재계산 트리거: 에디터 트랜잭션, 스트로크 변경, 스크롤, 크기 변경 */
 function useLayoutTick(session: NoteSession): number {
@@ -82,7 +81,6 @@ export function OverlayLayer({ session }: { session: NoteSession }) {
     hasMoved: boolean;
   } | null>(null);
   const justDraggedRef = useRef(false);
-  const [mathModalState, setMathModalState] = useState<{ selBox: AABB; strokeIds: string[] } | null>(null);
 
   const selBox = ui.lassoIds.length ? session.strokes.boundsOf(ui.lassoIds) : null;
 
@@ -200,24 +198,7 @@ export function OverlayLayer({ session }: { session: NoteSession }) {
           <Bubble key={a.id} session={session} annotation={a} reference={pinEls[a.id] ?? null} onClose={() => session.patch({ openAnnotationId: null })} />
         ))}
 
-      {selBox && (
-        <LassoActionBar
-          session={session}
-          selBox={selBox}
-          onOpenMathConvert={() =>
-            setMathModalState({ selBox, strokeIds: [...ui.lassoIds] })
-          }
-        />
-      )}
-
-      {mathModalState && (
-        <LassoMathModal
-          session={session}
-          selBox={mathModalState.selBox}
-          strokeIds={mathModalState.strokeIds}
-          onClose={() => setMathModalState(null)}
-        />
-      )}
+      {selBox && <LassoActionBar session={session} selBox={selBox} />}
 
       {ui.citations?.map((c) => (
         <CitationBadge key={c.id} session={session} citation={c} open={ui.openCitationId === c.id} />
@@ -227,15 +208,7 @@ export function OverlayLayer({ session }: { session: NoteSession }) {
 }
 
 /** [Layer 3] 올가미 선택 영역 바로 위에 위치하며 다른 손글씨(z-30)보다 앞(z-50)에 표시되는 액션 바 */
-function LassoActionBar({
-  session,
-  selBox,
-  onOpenMathConvert,
-}: {
-  session: NoteSession;
-  selBox: AABB;
-  onOpenMathConvert: () => void;
-}) {
+function LassoActionBar({ session, selBox }: { session: NoteSession; selBox: AABB }) {
   const storeUI = useSessionUI(session.id);
   const ui = session?.ui ?? storeUI;
   const page = session.pageEl;
@@ -271,34 +244,15 @@ function LassoActionBar({
         <ActionBtn onClick={() => lassoCut(session)} icon={<Scissors size={14} />} label="잘라내기" />
         <ActionBtn onClick={() => lassoDelete(session)} icon={<Trash2 size={14} />} label="삭제" />
         <ActionBtn onClick={() => session.createAnnotation()} icon={<MessageSquare size={14} />} label="💬 말풍선" />
-        <ActionBtn
-          testId="lasso-math-to-latex-btn"
-          onClick={onOpenMathConvert}
-          icon={<Sigma size={14} />}
-          label="수식 → LaTeX (오프라인)"
-        />
       </div>
     </FloatingPortal>
   );
 }
 
-function ActionBtn({
-  icon,
-  label,
-  onClick,
-  active,
-  testId,
-}: {
-  icon: React.ReactNode;
-  label: string;
-  onClick: () => void;
-  active?: boolean;
-  testId?: string;
-}) {
+function ActionBtn({ icon, label, onClick, active }: { icon: React.ReactNode; label: string; onClick: () => void; active?: boolean }) {
   return (
     <button
       type="button"
-      data-testid={testId}
       className={`flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition-colors ${
         active ? 'bg-indigo-100 text-indigo-700 font-semibold' : 'text-slate-700 hover:bg-slate-100 active:bg-slate-200'
       }`}
