@@ -7,6 +7,7 @@ import { LeftSidebar } from './components/LeftSidebar';
 import { RightSidebar } from './components/RightSidebar';
 import { NoteWorkspace } from './components/NoteWorkspace';
 import { WikiSuggestPopup } from './components/WikiSuggestPopup';
+import { MathSlashMenu } from './components/MathSlashMenu';
 import { ContextMenu } from './components/ContextMenu';
 import { Toasts, ConfirmDialog, PromptDialog, CameraModal } from './components/Dialogs';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -306,6 +307,7 @@ export default function App() {
         )}
       </div>
       <WikiSuggestPopup />
+      <MathSlashMenu />
       <ContextMenu />
       <Toasts />
       <ConfirmDialog />
