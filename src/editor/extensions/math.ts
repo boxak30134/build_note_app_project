@@ -1,5 +1,6 @@
 import { Node, mergeAttributes, InputRule } from '@tiptap/core';
 import katex from 'katex';
+import { useUi } from '../../store/uiStore';
 
 function renderKatex(el: HTMLElement, latex: string, displayMode: boolean) {
   try {
@@ -7,11 +8,6 @@ function renderKatex(el: HTMLElement, latex: string, displayMode: boolean) {
   } catch {
     el.textContent = latex;
   }
-}
-
-function editLatex(current: string): string | null {
-  const v = window.prompt('LaTeX 수식 편집', current);
-  return v === null ? null : v;
 }
 
 /** 인라인 수식 $...$ */
@@ -35,15 +31,16 @@ export const InlineMath = Node.create({
   },
 
   addNodeView() {
-    return ({ node, getPos, editor }) => {
+    return ({ node, getPos }) => {
       const dom = document.createElement('span');
       dom.className = 'math-inline';
       dom.contentEditable = 'false';
       renderKatex(dom, node.attrs.latex, false);
       dom.addEventListener('dblclick', () => {
-        const v = editLatex(node.attrs.latex);
         const pos = typeof getPos === 'function' ? getPos() : null;
-        if (v !== null && pos != null) editor.view.dispatch(editor.state.tr.setNodeAttribute(pos, 'latex', v));
+        if (pos != null) {
+          useUi.getState().openMathPanel({ mode: 'inline', initialLatex: node.attrs.latex, editPos: pos });
+        }
       });
       return {
         dom,
@@ -104,15 +101,16 @@ export const BlockMath = Node.create({
   },
 
   addNodeView() {
-    return ({ node, getPos, editor }) => {
+    return ({ node, getPos }) => {
       const dom = document.createElement('div');
       dom.className = 'math-block';
       dom.contentEditable = 'false';
       renderKatex(dom, node.attrs.latex, true);
       dom.addEventListener('dblclick', () => {
-        const v = editLatex(node.attrs.latex);
         const pos = typeof getPos === 'function' ? getPos() : null;
-        if (v !== null && pos != null) editor.view.dispatch(editor.state.tr.setNodeAttribute(pos, 'latex', v));
+        if (pos != null) {
+          useUi.getState().openMathPanel({ mode: 'block', initialLatex: node.attrs.latex, editPos: pos });
+        }
       });
       return {
         dom,

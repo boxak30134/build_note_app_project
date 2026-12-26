@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { motion, AnimatePresence } from 'framer-motion';
-import { PanelLeft, PanelRight, Plus, FileText, Image as ImageIcon, Camera, Table, MessageSquare, MessageSquarePlus, Save, Bot, HardDrive, Download, FileDown, RefreshCw } from 'lucide-react';
+import { PanelLeft, PanelRight, Plus, FileText, Image as ImageIcon, Camera, Table, MessageSquare, MessageSquarePlus, Save, Bot, HardDrive, Download, FileDown, RefreshCw, Sigma } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { FeedbackModal } from './FeedbackModal';
 import { applyAppUpdate, checkForAppUpdate, usePwaUpdateStore } from '../core/pwa/pwaUpdater';
@@ -234,6 +234,7 @@ function AttachMenu() {
     { icon: <Camera size={15} />, label: '카메라', run: withSession(() => captureFromCamera()) },
     { icon: <Table size={15} />, label: '표 (3×3)', run: withSession((s) => s.insertTable()) },
     { icon: <MessageSquare size={15} />, label: '말풍선', run: withSession((s) => void s.createAnnotation()) },
+    { icon: <Sigma size={15} />, label: '수식 입력 창', run: withSession(() => useUi.getState().openMathPanel()) },
   ];
 
   return (
