@@ -23,13 +23,23 @@ interface PromptRequest {
   resolve: (v: string | null) => void;
 }
 
+interface MathPanelState {
+  open: boolean;
+  mode: 'inline' | 'block';
+  initialLatex: string;
+  editPos: number | null;
+}
+
 interface UiState {
   toasts: Toast[];
   confirm: ConfirmRequest | null;
   prompt: PromptRequest | null;
   cameraOpen: boolean;
+  mathPanel: MathPanelState;
   pushToast: (t: Omit<Toast, 'id'>, ms?: number) => void;
   dismissToast: (id: number) => void;
+  openMathPanel: (opts?: Partial<Omit<MathPanelState, 'open'>>) => void;
+  closeMathPanel: () => void;
   set: (p: Partial<UiState>) => void;
 }
 
@@ -40,12 +50,26 @@ export const useUi = create<UiState>((set, get) => ({
   confirm: null,
   prompt: null,
   cameraOpen: false,
+  mathPanel: { open: false, mode: 'inline', initialLatex: '', editPos: null },
   pushToast: (t, ms = 4000) => {
     const id = ++seq;
     set((s) => ({ toasts: [...s.toasts, { ...t, id }] }));
     if (ms > 0) setTimeout(() => get().dismissToast(id), ms);
   },
   dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+  openMathPanel: (opts) =>
+    set((s) => ({
+      mathPanel: {
+        open: true,
+        mode: opts?.mode ?? s.mathPanel.mode,
+        initialLatex: opts?.initialLatex ?? '',
+        editPos: opts?.editPos ?? null,
+      },
+    })),
+  closeMathPanel: () =>
+    set((s) => ({
+      mathPanel: { ...s.mathPanel, open: false, initialLatex: '', editPos: null },
+    })),
   set: (p) => set(p),
 }));
 
