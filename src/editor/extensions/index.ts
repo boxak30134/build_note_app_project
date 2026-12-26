@@ -3,6 +3,7 @@ import StarterKit from '@tiptap/starter-kit';
 import { Markdown, MarkdownManager } from '@tiptap/markdown';
 import { Table, TableRow, TableHeader, TableCell } from '@tiptap/extension-table';
 import { InlineMath, BlockMath } from './math';
+import { MathSlash } from './mathSlash';
 import { WikiLink } from './wikiLink';
 import { Callout } from './callout';
 import { BlockEmbed } from './blockEmbed';
@@ -56,6 +57,7 @@ export function buildExtensions(opts: BuildOptions): AnyExtension[] {
   return [
     ...schemaExtensions(opts.noteId),
     WikiLink,
+    MathSlash,
     Markdown,
     HistoryBridge.configure({ getHistory: opts.getHistory ?? (() => null), editorKey: opts.noteId }),
   ];
