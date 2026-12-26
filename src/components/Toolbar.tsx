@@ -19,7 +19,6 @@ import {
   Trash2,
   ZoomIn,
   ZoomOut,
-  Sigma,
 } from 'lucide-react';
 import { useSettings, type Tool, PEN_TYPES, PALETTE_COLOR_NAMES } from '../store/settingsStore';
 import { PenSettingsPopup } from './PenSettingsPopup';
@@ -32,7 +31,7 @@ import {
   clampFontSizePx,
   readCursorFontSizePx,
 } from '../editor/extensions/fontSize';
-import { toast, useUi } from '../store/uiStore';
+import { toast } from '../store/uiStore';
 import { db } from '../storage/db';
 import {
   DEFAULT_NOTE_ZOOM,
@@ -68,7 +67,6 @@ export function Toolbar() {
   const [penPopupOpen, setPenPopupOpen] = useState(false);
   const activeId = useTabs((s) => s.activeTabId);
   const ui = useSessionUI(activeId);
-  const mathPanelOpen = useUi((s) => s.mathPanel.open);
   const activePenDef = PEN_TYPES.find((p) => p.id === penType);
 
   const pickTool = (t: Tool) => {
@@ -173,23 +171,6 @@ export function Toolbar() {
         </button>
       </div>
       <div className="flex-1" />
-      <button
-        type="button"
-        data-testid="toolbar-math-panel-btn"
-        className={`flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition ${
-          mathPanelOpen ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-200'
-        }`}
-        disabled={!activeId}
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={() => {
-          const st = useUi.getState();
-          if (st.mathPanel.open) st.closeMathPanel();
-          else st.openMathPanel();
-        }}
-        title="수식 입력 창 열기/닫기 (KaTeX 마크다운)"
-      >
-        <Sigma size={13} /> 수식
-      </button>
       <button
         className={`flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] ${mouseDraw ? 'bg-indigo-100 text-indigo-700' : 'text-slate-500 hover:bg-slate-200'}`}
         onClick={() => set({ mouseDraw: !mouseDraw })}
