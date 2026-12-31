@@ -71,10 +71,13 @@ function manager(): MarkdownManager {
 const FENCED_CODE_RE = /(^|\n)(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n\2[ \t]*(?=\n|$)/g;
 const INLINE_CODE_RE = /(`+)([^`\n]*?)\1/g;
 
+const TASK_LIST_MARKER_RE = /^([ \t]*(?:>[ \t]*)*(?:[-*+]|\d+\.)[ \t]+)\[([ xX])\](?=[ \t]|$)/;
+const INLINE_NODE_TYPES = new Set(['text', 'hardBreak', 'inlineMath', 'wikiLink', 'rubyText', 'blockEmbed']);
+
 function transformNonCodeMarkdown(segment: string): string {
   // 1. 이중 이스케이프된 엔티티 복원 (&amp;nbsp;, &amp;lt;, &amp;gt;)
   const unescaped = segment.replace(/&amp;(nbsp|lt|gt);/g, '&$1;');
-  // 2. 단일 줄바꿈으로 인접한 단독 &nbsp; 줄을 빈 단락 경계로 분리해 @tiptap/markdown이 빈 단락으로 파싱하도록 보장
+  // 2. 단일 줄바꿈으로 인접한 단독 &nbsp; 줄을 빈 단락 경계로 분리하고 GFM 태스크 마커를 안전하게 이스케이프
   const lines = unescaped.split('\n');
   const out: string[] = [];
   for (let i = 0; i < lines.length; i++) {
@@ -89,7 +92,7 @@ function transformNonCodeMarkdown(segment: string): string {
         out.push('');
       }
     } else {
-      out.push(line);
+      out.push(line.replace(TASK_LIST_MARKER_RE, '$1\\[$2\\]'));
     }
   }
   return out.join('\n');
@@ -152,9 +155,98 @@ function hasCodeMark(node: Record<string, unknown>): boolean {
   return marks.some((m) => m && typeof m === 'object' && (m as { type?: unknown }).type === 'code');
 }
 
+function normalizeListItemChildren(children: unknown[]): { content: unknown[]; changed: boolean } {
+  let changed = false;
+  const normalized: unknown[] = [];
+  let inlineBuffer: unknown[] = [];
+
+  const flushInlineBuffer = () => {
+    if (inlineBuffer.length === 0) return;
+    const prev = normalized[normalized.length - 1] as Record<string, unknown> | undefined;
+    if (
+      prev &&
+      prev.type === 'paragraph' &&
+      (!Array.isArray(prev.content) || prev.content.length === 0)
+    ) {
+      normalized[normalized.length - 1] = { ...prev, content: inlineBuffer };
+    } else {
+      normalized.push({ type: 'paragraph', content: inlineBuffer });
+    }
+    inlineBuffer = [];
+    changed = true;
+  };
+
+  for (const child of children) {
+    const childType =
+      child && typeof child === 'object' ? (child as { type?: unknown }).type : undefined;
+    if (typeof childType === 'string' && INLINE_NODE_TYPES.has(childType)) {
+      inlineBuffer.push(child);
+      continue;
+    }
+    flushInlineBuffer();
+    normalized.push(child);
+  }
+  flushInlineBuffer();
+
+  if (normalized.length === 0) {
+    return { content: [{ type: 'paragraph' }], changed: true };
+  }
+
+  const firstType =
+    normalized[0] && typeof normalized[0] === 'object'
+      ? (normalized[0] as { type?: unknown }).type
+      : undefined;
+  if (firstType !== 'paragraph') {
+    return { content: [{ type: 'paragraph' }, ...normalized], changed: true };
+  }
+
+  return { content: changed ? normalized : children, changed };
+}
+
+/**
+ * TipTap JSON AST 내 모든 `listItem`이 ProseMirror 스키마(`paragraph block*`)를 만족하도록 보정한다.
+ * (직계 text/인라인 노드는 paragraph로 래핑·병합하고, 비어 있거나 비-paragraph로 시작하면 선행 paragraph 삽입)
+ */
+export function normalizeMarkdownListItems(doc: unknown): unknown {
+  if (!doc || typeof doc !== 'object') return doc;
+  const node = doc as Record<string, unknown>;
+  const nodeType = node.type;
+
+  if (nodeType === 'text' || nodeType === 'codeBlock') {
+    return doc;
+  }
+
+  if (!Array.isArray(node.content)) {
+    if (nodeType === 'listItem') {
+      return { ...node, content: [{ type: 'paragraph' }] };
+    }
+    return doc;
+  }
+
+  let changed = false;
+  const nextChildren = node.content.map((child) => {
+    const fixed = normalizeMarkdownListItems(child);
+    if (fixed !== child) changed = true;
+    return fixed;
+  });
+
+  if (nodeType === 'listItem') {
+    const { content: listContent, changed: listChanged } = normalizeListItemChildren(
+      changed ? nextChildren : node.content,
+    );
+    if (listChanged || changed) {
+      return { ...node, content: listContent };
+    }
+    return doc;
+  }
+
+  return changed ? { ...node, content: nextChildren } : doc;
+}
+
 /**
  * TipTap JSON AST에서 codeBlock 및 code 마크를 제외한 텍스트 노드·콜아웃 제목의
- * 잔존 HTML 엔티티(&nbsp;, &lt;, &gt;, 이중 이스케이프)를 안전하게 디코딩/정리한다.
+ * 잔존 HTML 엔티티(&nbsp;, &lt;, &gt;, 이중 이스케이프)를 안전하게 디코딩/정리하고
+ * listItem 스키마 정합성을 보장한다.
  */
 export function sanitizeMarkdownDocEntities(doc: unknown): unknown {
   if (!doc || typeof doc !== 'object') return doc;
@@ -187,6 +279,13 @@ export function sanitizeMarkdownDocEntities(doc: unknown): unknown {
   }
 
   if (!Array.isArray(node.content)) {
+    if (nodeType === 'listItem') {
+      return {
+        ...node,
+        ...(nextAttrs !== node.attrs ? { attrs: nextAttrs } : {}),
+        content: [{ type: 'paragraph' }],
+      };
+    }
     return nextAttrs !== node.attrs ? { ...node, attrs: nextAttrs } : doc;
   }
 
@@ -224,6 +323,18 @@ export function sanitizeMarkdownDocEntities(doc: unknown): unknown {
       continue;
     }
     nextContent.push(sanitized);
+  }
+
+  if (nodeType === 'listItem') {
+    const { content: listContent, changed: listChanged } = normalizeListItemChildren(
+      changed ? nextContent : node.content,
+    );
+    if (!changed && !listChanged) return doc;
+    return {
+      ...node,
+      ...(nextAttrs !== node.attrs ? { attrs: nextAttrs } : {}),
+      content: listContent,
+    };
   }
 
   if (!changed) return doc;

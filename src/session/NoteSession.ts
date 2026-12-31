@@ -19,7 +19,7 @@ import {
 import type { GeminiResilienceStatus } from '../services/geminiResilience';
 import { renderPageStrokesToDataUrl, renderStrokesToDataUrl } from '../canvas/render';
 import { plainTextOf } from '../core/doc/blocks';
-import { buildExtensions, markdownToJson, preprocessMarkdownEntities, sanitizeMarkdownDocEntities } from '../editor/extensions';
+import { buildExtensions, markdownToJson, normalizeMarkdownListItems, preprocessMarkdownEntities, sanitizeMarkdownDocEntities } from '../editor/extensions';
 import { ASSIGN_IDS_META } from '../editor/extensions/blockId';
 import {
   applyOrQueueFontSize,
@@ -260,6 +260,8 @@ export class NoteSession {
       rawContent = markdownToJson(record.markdown.replace(/^\uFEFF/, ''));
     } else if (record.driveFileId && hasUnescapedMarkdownEntities(rawContent)) {
       rawContent = sanitizeMarkdownDocEntities(rawContent);
+    } else if (rawContent && typeof rawContent === 'object') {
+      rawContent = normalizeMarkdownListItems(rawContent);
     }
 
     const normalizedInitialContent = normalizePdfNoteContent(
@@ -2199,7 +2201,8 @@ export class NoteSession {
     if (!h) return;
     try {
       const d = await readHandle(h);
-      const json = this.editor.markdown!.parse(d.text);
+      const preprocessed = preprocessMarkdownEntities(d.text);
+      const json = sanitizeMarkdownDocEntities(this.editor.markdown!.parse(preprocessed));
       this.editor.view.dispatch(
         this.editor.state.tr
           .replaceWith(0, this.editor.state.doc.content.size, this.editor.schema.nodeFromJSON(json).content)
