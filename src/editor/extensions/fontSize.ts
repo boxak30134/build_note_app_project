@@ -111,9 +111,40 @@ export function applyOrQueueFontSize(view: EditorView, rawSize: number | string 
 export function readCursorFontSizePx(state: EditorState): number | null {
   const fontSizeType = state.schema.marks.fontSize;
   if (!fontSizeType) return null;
-  const marks = state.storedMarks ?? state.selection.$from.marks();
-  const mark = marks.find((m) => m.type === fontSizeType);
-  return parseFontSizePx(mark?.attrs?.size as string | number | null | undefined);
+  if (state.storedMarks !== null) {
+    const mark = state.storedMarks.find((m) => m.type === fontSizeType);
+    return parseFontSizePx(mark?.attrs?.size as string | number | null | undefined);
+  }
+  const { $from } = state.selection;
+  const direct = $from.marks().find((m) => m.type === fontSizeType);
+  if (direct) {
+    return parseFontSizePx(direct.attrs?.size as string | number | null | undefined);
+  }
+  // 저장된 마크다운에서 로드된 inlineMath 직후에는 노드에 마크가 없을 수 있으므로 동일 단락 내 인접 텍스트 크기를 탐색
+  if ($from.nodeBefore?.type.name === 'inlineMath' && $from.parent.isTextblock) {
+    const parent = $from.parent;
+    const idx = $from.index();
+    let sawNonMathBefore = false;
+    for (let i = idx - 1; i >= 0; i--) {
+      const child = parent.child(i);
+      if (child.type.name === 'inlineMath') continue;
+      sawNonMathBefore = true;
+      const found = child.marks.find((m) => m.type === fontSizeType);
+      return found ? parseFontSizePx(found.attrs?.size as string | number | null | undefined) : null;
+    }
+    if (!sawNonMathBefore) {
+      for (let i = idx; i < parent.childCount; i++) {
+        const child = parent.child(i);
+        if (child.type.name === 'inlineMath') continue;
+        const found = child.marks.find((m) => m.type === fontSizeType);
+        if (found) {
+          return parseFontSizePx(found.attrs?.size as string | number | null | undefined);
+        }
+        break;
+      }
+    }
+  }
+  return null;
 }
 
 function readCursorFontSizeCss(state: EditorState): string | null {
@@ -244,7 +275,8 @@ export const FontSizeMark = Mark.create({
                 const isNewEmptyOrBreak =
                   empty &&
                   ($from.parent.textContent.length === 0 ||
-                    $from.nodeBefore?.type.name === 'hardBreak');
+                    $from.nodeBefore?.type.name === 'hardBreak' ||
+                    $from.nodeBefore?.type.name === 'inlineMath');
                 if (oldSize && isNewEmptyOrBreak) {
                   stickySize = oldSize;
                 }
@@ -252,8 +284,16 @@ export const FontSizeMark = Mark.create({
             } else if (tr.selectionSet && newState.selection.empty) {
               const { $from } = newState.selection;
               const movedToOtherPos = !newState.selection.eq(oldState.selection);
-              // 텍스트가 있는 다른 위치로 사용자가 커서를 직접 이동하면 sticky 해제 (해당 텍스트 크기 표시)
-              if (movedToOtherPos && $from.parent.textContent.length > 0) {
+              const fontSizeType = newState.schema.marks.fontSize;
+              if (
+                fontSizeType &&
+                $from.nodeBefore?.type.name === 'inlineMath' &&
+                newState.storedMarks === null &&
+                !readMarkFontSizeCss($from.marks(), fontSizeType)
+              ) {
+                stickySize = readCursorFontSizeCss(newState);
+              } else if (movedToOtherPos && $from.parent.textContent.length > 0) {
+                // 텍스트가 있는 다른 위치로 사용자가 커서를 직접 이동하면 sticky 해제 (해당 텍스트 크기 표시)
                 stickySize = null;
               }
             } else if (!newState.selection.empty && tr.selectionSet) {
@@ -280,13 +320,15 @@ export const FontSizeMark = Mark.create({
           const stickySize = pluginState.stickySize;
           if (!stickySize || !newState.selection.empty) return null;
 
-          const curSize = readCursorFontSizeCss(newState);
+          const curSize = readMarkFontSizeCss(newState.storedMarks ?? newState.selection.$from.marks(), fontSizeType);
           if (curSize === stickySize) return null;
 
           const anyDocChanged = transactions.some((tr) => tr.docChanged);
           const { $from } = newState.selection;
           const isEmptyBlockOrBreak =
-            $from.parent.textContent.length === 0 || $from.nodeBefore?.type.name === 'hardBreak';
+            $from.parent.textContent.length === 0 ||
+            $from.nodeBefore?.type.name === 'hardBreak' ||
+            $from.nodeBefore?.type.name === 'inlineMath';
           const anySelectionSet = transactions.some((tr) => tr.selectionSet);
 
           // 문서 편집(Enter·마크다운 변환·삭제 등) 또는 빈 줄 재선택/포커스로 storedMarks가 소실된 경우 복원

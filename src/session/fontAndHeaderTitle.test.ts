@@ -155,4 +155,96 @@ describe('Font Size, Text Color & Header Title Auto-Sync', () => {
       expect(updateSpy).not.toHaveBeenCalled();
     });
   });
+
+  describe('4. 마크다운 수식 입력 후 글자 크기(20px) 유지', () => {
+    type JsonInlineNode = {
+      type?: string;
+      text?: string;
+      marks?: Array<{ type?: string; attrs?: { size?: string } }>;
+    };
+
+    function typeChars(s: NoteSession, text: string) {
+      for (const ch of text) {
+        const { from, to } = s.editor.state.selection;
+        let handled = false;
+        s.editor.view.someProp('handleTextInput', (fn) => {
+          if (fn(s.editor.view, from, to, ch, () => s.editor.state.tr.insertText(ch, from, to))) {
+            handled = true;
+            return true;
+          }
+          return false;
+        });
+        if (!handled) {
+          s.editor.view.dispatch(s.editor.state.tr.insertText(ch, from, to));
+        }
+      }
+    }
+
+    it('기존 20px 단락에서 인라인 수식($x^2$) 입력 후 이어서 작성해도 20px가 유지된다', () => {
+      const record = createMockRecord('note-math-1', '수식', '<span style="font-size: 20px;">공식 </span>');
+      session = new NoteSession(record);
+      session.editor.commands.setTextSelection(session.editor.state.doc.content.size - 1);
+      expect(session.getCursorFontSize()).toBe(20);
+
+      typeChars(session, '$x^2$');
+      expect(session.getCursorFontSize()).toBe(20);
+
+      typeChars(session, ' 는');
+      expect(session.getCursorFontSize()).toBe(20);
+
+      const para = (session.editor.getJSON().content?.[0]?.content ?? []) as JsonInlineNode[];
+      const trailingText = para.find((n) => n.type === 'text' && n.text === ' 는');
+      expect(trailingText?.marks?.some((m) => m.type === 'fontSize' && m.attrs?.size === '20px')).toBe(true);
+    });
+
+    it('20px 설정 상태에서 블록 수식($$x^2$$) 입력 후 다음 단락 첫 글자부터 20px가 유지된다', () => {
+      const record = createMockRecord('note-math-2', '블록수식', '');
+      session = new NoteSession(record);
+      session.editor.commands.setTextSelection(1);
+      session.applyFontSize(20);
+      expect(session.getCursorFontSize()).toBe(20);
+
+      typeChars(session, '$$x^2$$');
+      expect(session.getCursorFontSize()).toBe(20);
+
+      typeChars(session, '다음줄');
+      expect(session.getCursorFontSize()).toBe(20);
+
+      const docNodes = session.editor.getJSON().content ?? [];
+      expect(docNodes[0]?.type).toBe('blockMath');
+      const nextParaText = (docNodes[1]?.content ?? []) as JsonInlineNode[];
+      expect(nextParaText.map((n) => n.text ?? '').join('')).toBe('다음줄');
+      expect(
+        nextParaText.every((n) => n.marks?.some((m) => m.type === 'fontSize' && m.attrs?.size === '20px')),
+      ).toBe(true);
+    });
+
+    it('저장 후 재열기한 문서의 inlineMath 직후에 커서를 놓아도 앞선 20px 크기를 인식하고 유지한다', () => {
+      const record = createMockRecord('note-math-3', '재열기', '<span style="font-size: 20px;">공식 </span>$x^2$');
+      session = new NoteSession(record);
+      session.editor.commands.setTextSelection(session.editor.state.doc.content.size - 1);
+
+      expect(session.getCursorFontSize()).toBe(20);
+      typeChars(session, ' 끝');
+      const para = (session.editor.getJSON().content?.[0]?.content ?? []) as JsonInlineNode[];
+      const afterText = para.find((n) => n.type === 'text' && n.text === ' 끝');
+      expect(afterText?.marks?.some((m) => m.type === 'fontSize' && m.attrs?.size === '20px')).toBe(true);
+    });
+
+    it('보통(16px 초기화) 후 수식($y^2$)을 입력하면 20px로 되돌아가지 않고 기본 크기(null)를 유지한다', () => {
+      const record = createMockRecord('note-math-4', '초기화', '<span style="font-size: 20px;">앞 </span>');
+      session = new NoteSession(record);
+      session.editor.commands.setTextSelection(session.editor.state.doc.content.size - 1);
+      session.resetFontSize();
+      expect(session.getCursorFontSize()).toBeNull();
+
+      typeChars(session, '$y^2$');
+      expect(session.getCursorFontSize()).toBeNull();
+
+      typeChars(session, ' 뒤');
+      const para = (session.editor.getJSON().content?.[0]?.content ?? []) as JsonInlineNode[];
+      const afterText = para.find((n) => n.type === 'text' && n.text === ' 뒤');
+      expect(afterText?.marks?.some((m) => m.type === 'fontSize')).toBeFalsy();
+    });
+  });
 });
