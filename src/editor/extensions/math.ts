@@ -1,4 +1,5 @@
 import { Node, mergeAttributes, InputRule } from '@tiptap/core';
+import { TextSelection } from '@tiptap/pm/state';
 import katex from 'katex';
 
 function renderKatex(el: HTMLElement, latex: string, displayMode: boolean) {
@@ -64,7 +65,9 @@ export const InlineMath = Node.create({
         handler: ({ state, range, match }) => {
           const latex = match[1];
           const start = range.from + (match[0].startsWith('$') ? 0 : 1);
-          state.tr.replaceWith(start, range.to, this.type.create({ latex }));
+          const activeMarks = state.storedMarks ?? state.selection.$from.marks();
+          state.tr.replaceWith(start, range.to, this.type.create({ latex }, null, activeMarks));
+          state.tr.setStoredMarks(activeMarks);
         },
       }),
     ];
@@ -133,7 +136,20 @@ export const BlockMath = Node.create({
           const $from = state.doc.resolve(range.from);
           const start = $from.before();
           const end = $from.after();
-          state.tr.replaceWith(start, end, this.type.create({ latex: match[1] }));
+          const activeMarks = state.storedMarks ?? state.selection.$from.marks();
+          const blockNode = this.type.create({ latex: match[1] });
+          state.tr.replaceWith(start, end, blockNode);
+          const afterBlockPos = start + blockNode.nodeSize;
+          const $after = state.tr.doc.resolve(afterBlockPos);
+          if ($after.nodeAfter?.type.name !== 'paragraph') {
+            const paragraphType = state.schema.nodes.paragraph;
+            if (paragraphType) {
+              state.tr.insert(afterBlockPos, paragraphType.create());
+            }
+          }
+          const targetPos = Math.min(afterBlockPos + 1, state.tr.doc.content.size);
+          state.tr.setSelection(TextSelection.near(state.tr.doc.resolve(targetPos)));
+          state.tr.setStoredMarks(activeMarks);
         },
       }),
     ];
